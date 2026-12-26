@@ -427,7 +427,33 @@ export const NotebookManual: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* 隐私与安全声明 */}
+            {/* 本地控制服务推荐 + 隐私安全声明 */}
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: 12,
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-strong)',
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap'
+              }}
+            >
+              <span>
+                <strong>🔌 本地控制服务扩展：</strong>如需使用本地控制服务，可前往下载开源配套项目 <code>https://github.com/Aenvo/MuseLink</code>
+              </span>
+              <button
+                className="btn btn-sm"
+                onClick={() => window.aihub?.openExternal('https://github.com/Aenvo/MuseLink')}
+              >
+                打开 MuseLink 下载页 →
+              </button>
+            </div>
+
             <div
               style={{
                 padding: '12px 16px',
