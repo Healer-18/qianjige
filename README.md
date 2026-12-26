@@ -10,6 +10,7 @@
 [![Electron](https://img.shields.io/badge/架构-Electron%20%2B%20React%20%2B%20TypeScript-2563eb?style=flat-square)](#技术架构)
 [![Proxy](https://img.shields.io/badge/代理内核-内置%20sing--box%20多端口独立分流-16a34a?style=flat-square)](#核心亮点)
 [![License](https://img.shields.io/badge/开源协议-MIT-f59e0b?style=flat-square)](./LICENSE)
+[![Stars](https://img.shields.io/github/stars/Healer-18/qianjige?style=flat-square)](https://github.com/Healer-18/qianjige/stargazers)
 
 [界面实拍预览](#界面实拍预览) · [核心亮点](#核心亮点) · [功能全景](#功能全景) · [快速开始](#快速开始) · [本地控制服务](#本地控制服务与扩展) · [详细使用说明书](./docs/使用说明书.md) · [打包安装版](#打包正式安装包)
 
@@ -180,6 +181,16 @@ qianjige/
 
 ---
 
+## English
+
+**QianJi Studio** is an open-source desktop workspace for AI power users and multi-account creators: every account (Muse, ChatGPT, Grok, Claude, DeepSeek, Gemini, Douyin, Xiaohongshu, X, YouTube, TikTok and any custom site) runs in a fully isolated sandbox partition with its own cookies, cache and proxy route — log into 6–50+ accounts of the same platform side by side without conflicts. Built-in sing-box multi-port routing gives each window its own country/IP from one subscription link. An AI group-chat hub auto-matches heterogeneous models to your task, with one-click reply aggregation. 100% local storage, no telemetry. Electron + React + TypeScript, Windows & macOS.
+
+```bash
+git clone https://github.com/Healer-18/qianjige.git
+cd qianjige && npm install && npm run build:start
+```
+
 ## 开源协议
 
 本项目基于 **[MIT License](./LICENSE)** 开源，欢迎 Star、Fork 与提交 Pull Request！
+
