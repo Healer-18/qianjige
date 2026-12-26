@@ -1,0 +1,62 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('aihub', {
+  windowControl: (action) => ipcRenderer.invoke('window:control', action),
+  openDetachedWindow: (params) => ipcRenderer.invoke('window:openDetached', params),
+  onWindowMaximized: (cb) => {
+    const handler = (_e, isMax) => cb(isMax);
+    ipcRenderer.on('window:maximized', handler);
+    return () => ipcRenderer.removeListener('window:maximized', handler);
+  },
+  onWebviewOpenSubpage: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('webview:open-subpage', handler);
+    return () => ipcRenderer.removeListener('webview:open-subpage', handler);
+  },
+  onMcpCommand: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('mcp:command', handler);
+    return () => ipcRenderer.removeListener('mcp:command', handler);
+  },
+  onStateSynced: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('state:synced', handler);
+    return () => ipcRenderer.removeListener('state:synced', handler);
+  },
+  inspectFingerprints: () => ipcRenderer.invoke('fingerprint:inspectAll'),
+  singboxStatus: () => ipcRenderer.invoke('singbox:status'),
+  singboxStart: (params) => ipcRenderer.invoke('singbox:start', params),
+  singboxStop: () => ipcRenderer.invoke('singbox:stop'),
+  mcpStatus: () => ipcRenderer.invoke('mcp:status'),
+  mcpStart: (params) => ipcRenderer.invoke('mcp:start', params),
+  mcpStop: () => ipcRenderer.invoke('mcp:stop'),
+  getMeta: () => ipcRenderer.invoke('app:getMeta'),
+  loadState: () => ipcRenderer.invoke('storage:load'),
+  saveState: (payload) => ipcRenderer.invoke('storage:save', payload),
+  exportBackup: (payload) => ipcRenderer.invoke('storage:exportBackup', payload),
+  importBackup: () => ipcRenderer.invoke('storage:importBackup'),
+  applyProxy: (params) => ipcRenderer.invoke('proxy:apply', params),
+  detectLocalPorts: () => ipcRenderer.invoke('proxy:detectLocalPorts'),
+  checkLocalProxyAlive: (params) => ipcRenderer.invoke('proxy:checkLocalProxyAlive', params),
+  testAccountProxy: (params) => ipcRenderer.invoke('proxy:testAccount', params),
+  clearAccountStorage: (params) => ipcRenderer.invoke('proxy:clearStorage', params),
+  fetchSubscription: (params) => ipcRenderer.invoke('proxy:fetchSubscription', params),
+  getCookies: (params) => ipcRenderer.invoke('cookie:get', params),
+  setCookies: (params) => ipcRenderer.invoke('cookie:setMany', params),
+  clearCookies: (params) => ipcRenderer.invoke('cookie:clear', params),
+  scanSkills: (params) => ipcRenderer.invoke('skills:scan', params),
+  saveSkill: (params) => ipcRenderer.invoke('skills:save', params),
+  fetchGithubSkill: (params) => ipcRenderer.invoke('skills:fetchGithub', params),
+  pickSkillDir: () => ipcRenderer.invoke('skills:pickDir'),
+  detectApps: () => ipcRenderer.invoke('launcher:detectApps'),
+  launchApp: (params) => ipcRenderer.invoke('launcher:launch', params),
+  openPath: (targetPath) => ipcRenderer.invoke('system:openPath', targetPath),
+  openExternal: (url) => ipcRenderer.invoke('system:openExternal', url),
+  copyText: (text) => ipcRenderer.invoke('system:copyText', text),
+  fetchSiteMeta: (params) => ipcRenderer.invoke('system:fetchSiteMeta', params),
+  captureWebview: (params) => ipcRenderer.invoke('webview:captureToClipboard', params),
+  getSystemMemory: () => ipcRenderer.invoke('system:getMemory'),
+  createDesktopShortcut: () => ipcRenderer.invoke('system:createDesktopShortcut'),
+  translateText: (params) => ipcRenderer.invoke('system:translate', params),
+  translateBatch: (params) => ipcRenderer.invoke('system:translateBatch', params)
+});

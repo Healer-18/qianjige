@@ -1,0 +1,1331 @@
+const { app, BrowserWindow, ipcMain, session, dialog, shell, net, clipboard, nativeTheme, Menu, webContents } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const tcpNet = require('net');
+const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
+const { SingBoxManager } = require('./singbox.cjs');
+const { buildFingerprintForPartition } = require('./fingerprint.cjs');
+const { LocalMcpServer } = require('./mcp-server.cjs');
+
+// 国内主流平台直连绕过清单：确保所有国内网站直接走本地网络，不绕海外代理出口
+const CN_BYPASS_RULES = [
+  'localhost',
+  '127.0.0.1',
+  '<local>',
+  '*.cn',
+  '*.deepseek.com',
+  '*.moonshot.cn',
+  '*.aliyun.com',
+  '*.aliyuncs.com',
+  '*.doubao.com',
+  '*.xiaohongshu.com',
+  '*.xhscdn.com',
+  '*.bilibili.com',
+  '*.hdslb.com',
+  '*.bilivideo.com',
+  '*.douyin.com',
+  '*.douyinpic.com',
+  '*.douyinvod.com',
+  '*.toutiao.com',
+  '*.toutiaoimg.com',
+  '*.bytedance.com',
+  '*.byteimg.com',
+  '*.snssdk.com',
+  '*.baidu.com',
+  '*.qq.com',
+  '*.weixin.qq.com',
+  '*.weibo.com',
+  '*.zhihu.com',
+  '*.taobao.com',
+  '*.jd.com'
+].join(',');
+
+function checkTcpPort(host, port, timeoutMs = 350) {
+  return new Promise((resolve) => {
+    const socket = new tcpNet.Socket();
+    let done = false;
+    const finish = (ok) => {
+      if (!done) {
+        done = true;
+        try { socket.destroy(); } catch {}
+        resolve(ok);
+      }
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    socket.connect(Number(port), host);
+  });
+}
+
+// 启用简体中文优先、高分屏锐利字体渲染与 Chromium 硬件加速
+app.commandLine.appendSwitch('lang', 'zh-CN');
+app.commandLine.appendSwitch('high-dpi-support', '1');
+app.commandLine.appendSwitch('enable-font-antialiasing');
+app.commandLine.appendSwitch('disable-gpu-sandbox');
+app.commandLine.appendSwitch('enable-quic');
+
+// 全局防闪退保护：捕获未处理异常并记录日志，避免进程莫名退出
+const logCrash = (tag, err) => {
+  try {
+    const logPath = path.join(app.getPath('userData'), 'aihub-runtime.log');
+    const msg = `[${new Date().toISOString()}] [${tag}] ${err?.stack || err}\n`;
+    fs.appendFileSync(logPath, msg, 'utf8');
+  } catch {}
+};
+
+process.on('uncaughtException', (err) => logCrash('uncaughtException', err));
+process.on('unhandledRejection', (err) => logCrash('unhandledRejection', err));
+
+// 单实例锁：重复双击启动器时直接唤醒已打开的窗口，而不是冲突闪退
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+let mainWindow = null;
+const detachedWindows = new Map();
+let singboxManager = null;
+let mcpServer = null;
+// 保存带认证信息的代理凭据，按 partition 存储
+const proxyAuthMap = new Map();
+// 记住每个 partition 的深度防关联指纹画像，供 webview-preload 同步查询
+const partitionFingerprintMap = new Map();
+const configuredSessions = new WeakSet();
+
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const IS_MAC = process.platform === 'darwin';
+
+function resolveResourceDir(folderName) {
+  const packagedPath = process.resourcesPath ? path.join(process.resourcesPath, folderName) : '';
+  if (packagedPath && fs.existsSync(packagedPath)) return packagedPath;
+  return path.join(PROJECT_ROOT, folderName);
+}
+
+const BUILTIN_SKILLS_DIR = resolveResourceDir('skills');
+
+function resolveSingBoxBinPath() {
+  const binDir = resolveResourceDir('bin');
+  if (process.platform === 'darwin') {
+    const preferred = process.arch === 'arm64' ? 'sing-box-darwin-arm64' : 'sing-box-darwin-amd64';
+    const full = path.join(binDir, preferred);
+    if (fs.existsSync(full)) return full;
+    const alt = path.join(binDir, 'sing-box');
+    if (fs.existsSync(alt)) return alt;
+    return full;
+  }
+  return path.join(binDir, 'sing-box.exe');
+}
+
+const SINGBOX_BIN_PATH = resolveSingBoxBinPath();
+
+function getStateFilePath() {
+  return path.join(app.getPath('userData'), 'aihub-studio-state.json');
+}
+
+function getUserSkillsDir() {
+  const dir = path.join(app.getPath('userData'), 'user-skills');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+function createWindow() {
+  const iconPath = path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png');
+  mainWindow = new BrowserWindow({
+    width: 1560,
+    height: 940,
+    minWidth: 1120,
+    minHeight: 700,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0d10' : '#f3efe6',
+    frame: IS_MAC ? true : false,
+    titleBarStyle: IS_MAC ? 'hiddenInset' : 'hidden',
+    ...(IS_MAC ? { trafficLightPosition: { x: 14, y: 14 } } : {}),
+    title: '千机阁 · 多 AI 独立隔离协作工作室',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+      spellcheck: false
+    }
+  });
+
+  const devUrl = process.env.AIHUB_DEV_URL;
+  if (devUrl) {
+    mainWindow.loadURL(devUrl);
+  } else {
+    mainWindow.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'));
+  }
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('window:maximized', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('window:maximized', false);
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+// 拦截所有 webview 内部的新窗口打开请求，转发给前端在当前浮窗内开子页（不丢滚动条）
+app.on('web-contents-created', (_event, contents) => {
+  if (contents.getType() === 'webview') {
+    // 给每个隔离网页补充原生简体中文右键菜单（复制、粘贴、剪切、撤销、刷新、后退等）
+    contents.on('context-menu', (_e, params) => {
+      const menuItems = [];
+      if (params.isEditable) {
+        menuItems.push(
+          { label: '撤销', role: 'undo' },
+          { label: '重做', role: 'redo' },
+          { type: 'separator' },
+          { label: '剪切', role: 'cut' },
+          { label: '复制', role: 'copy' },
+          { label: '粘贴', role: 'paste' },
+          { label: '全选', role: 'selectAll' }
+        );
+      } else {
+        if (params.selectionText) {
+          menuItems.push({ label: '复制选中文字', role: 'copy' });
+        }
+        if (params.linkURL) {
+          menuItems.push(
+            {
+              label: '复制链接地址',
+              click: () => clipboard.writeText(params.linkURL)
+            },
+            {
+              label: '在系统默认浏览器打开链接',
+              click: () => shell.openExternal(params.linkURL)
+            }
+          );
+        }
+        if (menuItems.length > 0) menuItems.push({ type: 'separator' });
+        menuItems.push(
+          { label: '返回上一页', enabled: contents.canGoBack(), click: () => contents.goBack() },
+          { label: '前进下一页', enabled: contents.canGoForward(), click: () => contents.goForward() },
+          { label: '刷新当前页面', click: () => contents.reload() }
+        );
+      }
+      if (menuItems.length > 0) {
+        Menu.buildFromTemplate(menuItems).popup();
+      }
+    });
+
+    contents.setWindowOpenHandler(({ url }) => {
+      if (url && /^https?:\/\//i.test(url) && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('webview:open-subpage', {
+          webContentsId: contents.id,
+          url
+        });
+      }
+      return { action: 'deny' };
+    });
+
+    const ses = contents.session;
+    if (ses && !configuredSessions.has(ses)) {
+      configuredSessions.add(ses);
+
+      // 仅针对文档框架移除 X-Frame-Options，图片/脚本/样式静态资源零拦截直通，大幅提速网页加载与刷新
+      ses.webRequest.onHeadersReceived(
+        { urls: ['*://*/*'], types: ['mainFrame', 'subFrame'] },
+        (details, callback) => {
+          try {
+            const headers = { ...(details.responseHeaders || {}) };
+            delete headers['x-frame-options'];
+            delete headers['X-Frame-Options'];
+            callback({ responseHeaders: headers });
+          } catch {
+            callback({ responseHeaders: details.responseHeaders });
+          }
+        }
+      );
+
+      // 强制所有网页优先返回简体中文界面，同样仅作用于文档/XHR，零拖慢静态资源
+      ses.webRequest.onBeforeSendHeaders(
+        { urls: ['*://*/*'], types: ['mainFrame', 'subFrame', 'xhr'] },
+        (details, callback) => {
+          const headers = { ...(details.requestHeaders || {}) };
+          headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
+          callback({ requestHeaders: headers });
+        }
+      );
+    }
+  }
+});
+
+// 自动应答需要用户名密码的代理认证
+app.on('login', (event, webContents, _details, authInfo, callback) => {
+  if (!authInfo.isProxy) return;
+  const partitionKey = webContents?.session?.storagePath || '';
+  for (const [, cred] of proxyAuthMap.entries()) {
+    if (cred.host === authInfo.host && (!cred.port || Number(cred.port) === Number(authInfo.port))) {
+      event.preventDefault();
+      callback(cred.username, cred.password);
+      return;
+    }
+  }
+  if (partitionKey && proxyAuthMap.has(partitionKey)) {
+    const cred = proxyAuthMap.get(partitionKey);
+    event.preventDefault();
+    callback(cred.username, cred.password);
+  }
+});
+
+// 解析代理 URL（默认空值或 system 走系统代理，确保用户本机代理直接可用；direct:// 才强制直连）
+function parseProxyInput(rawProxy) {
+  const trimmed = (rawProxy || '').trim();
+  if (!trimmed || trimmed === 'system' || trimmed === 'system://') {
+    return { mode: 'system' };
+  }
+  if (trimmed === 'direct://' || trimmed === 'direct') {
+    return { mode: 'direct' };
+  }
+  let normalized = trimmed;
+  if (!/^[a-zA-Z0-9]+:\/\//.test(normalized)) {
+    normalized = `http://${normalized}`;
+  }
+  try {
+    const u = new URL(normalized);
+    const scheme = u.protocol.replace(':', '').toLowerCase();
+    const host = u.hostname;
+    const port = u.port || (scheme === 'https' ? '443' : '80');
+    const ruleScheme = scheme === 'socks' ? 'socks5' : scheme;
+    const proxyRules = `${ruleScheme}://${host}:${port}`;
+    const auth = u.username
+      ? {
+          host,
+          port,
+          username: decodeURIComponent(u.username),
+          password: decodeURIComponent(u.password || '')
+        }
+      : null;
+    return { mode: 'fixed_servers', proxyRules, auth, normalized };
+  } catch {
+    return { mode: 'fixed_servers', proxyRules: trimmed, auth: null, normalized: trimmed };
+  }
+}
+
+async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode) {
+  const ses = session.fromPartition(partition);
+  const parsed = parseProxyInput(proxyUrl);
+
+  if (parsed.mode === 'system') {
+    await ses.setProxy({ mode: 'system' });
+    proxyAuthMap.delete(partition);
+  } else if (parsed.mode === 'direct') {
+    await ses.setProxy({ mode: 'direct' });
+    proxyAuthMap.delete(partition);
+  } else {
+    await ses.setProxy({
+      mode: 'fixed_servers',
+      proxyRules: parsed.proxyRules,
+      proxyBypassRules: CN_BYPASS_RULES
+    });
+    if (parsed.auth) {
+      proxyAuthMap.set(partition, parsed.auth);
+    } else {
+      proxyAuthMap.delete(partition);
+    }
+  }
+
+  if (userAgent) {
+    ses.setUserAgent(userAgent);
+  }
+  const fp = buildFingerprintForPartition(partition, countryCode || 'SYS');
+  partitionFingerprintMap.set(partition, fp);
+  return { ok: true, mode: parsed.mode, proxyRules: parsed.proxyRules || parsed.mode, fingerprint: fp };
+}
+
+function fetchViaSession(ses, url, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    let settled = false;
+    const req = net.request({
+      method: 'GET',
+      url,
+      session: ses
+    });
+    req.setHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36');
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          req.abort();
+        } catch {}
+        reject(new Error('请求超时'));
+      }
+    }, timeoutMs);
+
+    req.on('response', (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve({
+            status: res.statusCode,
+            latency: Date.now() - start,
+            body: Buffer.concat(chunks).toString('utf8')
+          });
+        }
+      });
+    });
+
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+
+    req.end();
+  });
+}
+
+// 解析 SKILL.md 的 frontmatter
+function parseSkillMarkdown(content, filePath, sourceLabel) {
+  const dirName = path.basename(path.dirname(filePath));
+  let name = dirName;
+  let description = '本地技能说明文档';
+
+  const fmMatch = content.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
+  if (fmMatch) {
+    const fm = fmMatch[1];
+    const nameMatch = fm.match(/^name:\s*(.+)$/m);
+    const descMatch = fm.match(/^description:\s*(.+)$/m);
+    if (nameMatch) name = nameMatch[1].trim().replace(/^["']|["']$/g, '');
+    if (descMatch) description = descMatch[1].trim().replace(/^["']|["']$/g, '');
+  } else {
+    const h1 = content.match(/^#\s+(.+)$/m);
+    if (h1) name = h1[1].trim();
+  }
+
+  return {
+    id: `${sourceLabel}:${filePath}`,
+    name,
+    description,
+    filePath,
+    sourceLabel,
+    content,
+    updatedAt: fs.statSync(filePath).mtimeMs
+  };
+}
+
+function collectSkillFiles(rootDir, sourceLabel, results, depth = 0) {
+  if (!rootDir || depth > 4 || !fs.existsSync(rootDir)) return;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      collectSkillFiles(full, sourceLabel, results, depth + 1);
+    } else if (entry.isFile() && /^skill\.md$/i.test(entry.name)) {
+      try {
+        const content = fs.readFileSync(full, 'utf8');
+        results.push(parseSkillMarkdown(content, full, sourceLabel));
+      } catch {}
+    }
+  }
+}
+
+// 注册所有 IPC 通道
+function registerIpcHandlers() {
+  // 窗口控制
+  ipcMain.handle('window:control', (e, action) => {
+    const win = BrowserWindow.fromWebContents(e.sender) || mainWindow;
+    if (!win) return;
+    if (action === 'minimize') win.minimize();
+    else if (action === 'maximize') {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    } else if (action === 'close') win.close();
+  });
+
+  // 独立模块拆窗拖副屏（如把 2D 办公室 / 代理池 / 运行总览弹出成独立 Windows 原生窗口）
+  ipcMain.handle('window:openDetached', (_e, { tab, title }) => {
+    const existing = detachedWindows.get(tab);
+    if (existing && !existing.isDestroyed()) {
+      existing.show();
+      existing.focus();
+      return { ok: true };
+    }
+    const child = new BrowserWindow({
+      width: 1180,
+      height: 760,
+      minWidth: 820,
+      minHeight: 540,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0d10' : '#f3efe6',
+      title: `千机阁 · ${title || tab}`,
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        webviewTag: true,
+        spellcheck: false
+      }
+    });
+
+    const devUrl = process.env.AIHUB_DEV_URL;
+    if (devUrl) {
+      child.loadURL(`${devUrl}?detached=${encodeURIComponent(tab)}`);
+    } else {
+      child.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'), {
+        query: { detached: tab }
+      });
+    }
+
+    detachedWindows.set(tab, child);
+    child.on('closed', () => detachedWindows.delete(tab));
+    return { ok: true };
+  });
+
+  // 同步提供给 webview-preload.cjs 的深度防关联指纹查询
+  ipcMain.on('fingerprint:get-self', (event) => {
+    try {
+      const storagePath = event.sender?.session?.storagePath || '';
+      for (const [partKey, fp] of partitionFingerprintMap.entries()) {
+        const shortKey = partKey.replace(/^persist:/, '');
+        if (storagePath.endsWith(shortKey)) {
+          event.returnValue = fp;
+          return;
+        }
+      }
+      event.returnValue = buildFingerprintForPartition(storagePath || 'default', 'US');
+    } catch {
+      event.returnValue = null;
+    }
+  });
+
+  ipcMain.handle('fingerprint:inspectAll', () => {
+    const map = {};
+    for (const [k, v] of partitionFingerprintMap.entries()) {
+      map[k] = v;
+    }
+    return { ok: true, fingerprints: map };
+  });
+
+  // sing-box 内置代理内核控制
+  ipcMain.handle('singbox:status', () => singboxManager.getStatus());
+  ipcMain.handle('singbox:start', async (_e, { nodes, startPort }) => {
+    return singboxManager.startWithNodes(nodes || [], startPort || 45001);
+  });
+  ipcMain.handle('singbox:stop', () => ({ ok: true, status: singboxManager.stop() }));
+
+  // 本地 MCP 自动化控制服务
+  ipcMain.handle('mcp:status', () => mcpServer.getStatus());
+  ipcMain.handle('mcp:start', async (_e, { port } = {}) => mcpServer.start(port || 17890));
+  ipcMain.handle('mcp:stop', () => ({ ok: true, status: mcpServer.stop() }));
+
+  ipcMain.handle('app:getMeta', () => ({
+    userDataDir: app.getPath('userData'),
+    builtinSkillsDir: BUILTIN_SKILLS_DIR,
+    userSkillsDir: getUserSkillsDir(),
+    webviewPreloadUrl: pathToFileURL(path.join(__dirname, 'webview-preload.cjs')).toString(),
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch
+  }));
+
+  // 持久化状态读写
+  ipcMain.handle('storage:load', () => {
+    const file = getStateFilePath();
+    if (!fs.existsSync(file)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('storage:save', (e, payload) => {
+    const file = getStateFilePath();
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmp, file);
+    // 主副屏实时状态同步：把最新保存状态广播给其他已打开的窗口
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && win.webContents.id !== e.sender.id) {
+        win.webContents.send('state:synced', payload);
+      }
+    }
+    return { ok: true, savedAt: Date.now() };
+  });
+
+  ipcMain.handle('storage:exportBackup', async (_e, payload) => {
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: '导出千机阁完整数据备份',
+      defaultPath: `qianjige-backup-${new Date().toISOString().slice(0, 10)}.json`,
+      filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
+    });
+    if (canceled || !filePath) return { canceled: true };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
+    return { ok: true, filePath };
+  });
+
+  ipcMain.handle('storage:importBackup', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: '选择千机阁备份文件',
+      properties: ['openFile'],
+      filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
+    });
+    if (canceled || !filePaths?.[0]) return { canceled: true };
+    const raw = fs.readFileSync(filePaths[0], 'utf8');
+    return { ok: true, data: JSON.parse(raw), filePath: filePaths[0] };
+  });
+
+  // 真实探测本机已开启监听的常见代理端口（兼容 ClashX / Clash Verge / Surge / V2rayU / Mihomo）
+  ipcMain.handle('proxy:detectLocalPorts', async () => {
+    const candidates = [
+      { port: 7890, protocol: 'http', label: '本机已开代理 7890 (Clash/混合)' },
+      { port: 7897, protocol: 'http', label: '本机已开代理 7897 (Clash Verge)' },
+      { port: 6152, protocol: 'http', label: '本机已开代理 6152 (Surge HTTP)' },
+      { port: 6153, protocol: 'socks5', label: '本机已开代理 6153 (Surge SOCKS5)' },
+      { port: 1087, protocol: 'http', label: '本机已开代理 1087 (V2rayU/Mac)' },
+      { port: 7891, protocol: 'socks5', label: '本机已开代理 7891 (SOCKS5)' },
+      { port: 10808, protocol: 'socks5', label: '本机已开代理 10808 (v2rayN)' },
+      { port: 1080, protocol: 'socks5', label: '本机已开代理 1080 (SOCKS5)' }
+    ];
+    const results = await Promise.all(
+      candidates.map(async (c) => ({ ...c, alive: await checkTcpPort('127.0.0.1', c.port, 350) }))
+    );
+    return {
+      ok: true,
+      ports: results.filter((r) => r.alive).map((r) => ({
+        port: r.port,
+        protocol: r.protocol,
+        label: r.label,
+        proxyUrl: `${r.protocol}://127.0.0.1:${r.port}`
+      }))
+    };
+  });
+
+  ipcMain.handle('proxy:checkLocalProxyAlive', async (_e, { proxyUrl }) => {
+    const clean = (proxyUrl || '').trim();
+    if (!clean || clean === 'direct://' || clean === 'system://') return { alive: true };
+    try {
+      const u = new URL(/^[a-zA-Z0-9]+:\/\//.test(clean) ? clean : `http://${clean}`);
+      if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+        const alive = await checkTcpPort('127.0.0.1', Number(u.port) || 80, 350);
+        return { alive };
+      }
+    } catch {}
+    return { alive: true };
+  });
+
+  // 代理应用与测速
+  ipcMain.handle('proxy:apply', async (_e, { partition, proxyUrl, userAgent, countryCode }) => {
+    return applyProxyToPartition(partition, proxyUrl, userAgent, countryCode);
+  });
+
+  ipcMain.handle('proxy:testAccount', async (_e, { partition, proxyUrl }) => {
+    try {
+      await applyProxyToPartition(partition, proxyUrl);
+      const ses = session.fromPartition(partition);
+
+      // 优先查出口 IP 和地区（按顺序尝试多个免密钥公共接口）
+      const endpoints = [
+        {
+          url: 'http://ip-api.com/json/?lang=zh-CN',
+          parse: (text) => {
+            const j = JSON.parse(text);
+            if (j.status !== 'success') return null;
+            return {
+              ip: j.query,
+              countryCode: j.countryCode || 'UN',
+              region: `${j.country || ''} ${j.city || ''}`.trim()
+            };
+          }
+        },
+        {
+          url: 'https://ipwho.is/',
+          parse: (text) => {
+            const j = JSON.parse(text);
+            if (j.success === false) return null;
+            return {
+              ip: j.ip,
+              countryCode: j.country_code || 'UN',
+              region: `${j.country || ''} ${j.city || ''}`.trim()
+            };
+          }
+        },
+        {
+          url: 'https://www.cloudflare.com/cdn-cgi/trace',
+          parse: (text) => {
+            const ip = (text.match(/^ip=(.+)$/m) || [])[1];
+            const loc = (text.match(/^loc=(.+)$/m) || [])[1];
+            if (!ip) return null;
+            return { ip: ip.trim(), countryCode: (loc || 'UN').trim(), region: (loc || '直连').trim() };
+          }
+        }
+      ];
+
+      let lastErr = '';
+      for (const ep of endpoints) {
+        try {
+          const res = await fetchViaSession(ses, ep.url, 6500);
+          const info = ep.parse(res.body);
+          if (info) {
+            return {
+              ok: true,
+              ip: info.ip,
+              countryCode: info.countryCode,
+              region: info.region,
+              latency: Math.max(1, res.latency)
+            };
+          }
+        } catch (err) {
+          lastErr = err?.message || '连接失败';
+        }
+      }
+
+      // 兜底：至少测试国内网络连通性
+      try {
+        const fallback = await fetchViaSession(ses, 'https://www.baidu.com', 5000);
+        return {
+          ok: true,
+          ip: '本地直连',
+          countryCode: 'CN',
+          region: '中国大陆直连',
+          latency: fallback.latency
+        };
+      } catch (err) {
+        return { ok: false, error: lastErr || err?.message || '代理不可达或超时' };
+      }
+    } catch (err) {
+      return { ok: false, error: err?.message || '测试异常' };
+    }
+  });
+
+  ipcMain.handle('proxy:clearStorage', async (_e, { partition }) => {
+    const ses = session.fromPartition(partition);
+    await ses.clearStorageData();
+    await ses.clearCache();
+    return { ok: true };
+  });
+
+  // 拉取并解析代理订阅链接（支持纯文本或 Base64 编码的节点列表）
+  ipcMain.handle('proxy:fetchSubscription', async (_e, { url }) => {
+    const clean = (url || '').trim();
+    if (!clean || !/^https?:\/\//i.test(clean)) {
+      return { ok: false, error: '请输入以 http:// 或 https:// 开头的订阅链接' };
+    }
+    try {
+      const res = await fetchViaSession(session.defaultSession, clean, 12000);
+      if (res.status < 200 || res.status >= 300) {
+        return { ok: false, error: `订阅请求失败，状态码 ${res.status}` };
+      }
+      let text = (res.body || '').trim();
+      // 如果不含协议头，尝试 Base64 解码
+      if (!/(vless|vmess|ss|ssr|trojan|http|socks5):\/\//i.test(text)) {
+        try {
+          const decoded = Buffer.from(text.replace(/\s+/g, ''), 'base64').toString('utf8');
+          if (/(vless|vmess|ss|ssr|trojan|http|socks5):\/\//i.test(decoded)) {
+            text = decoded;
+          }
+        } catch {}
+      }
+      const lines = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => /^(vless|vmess|ss|ssr|trojan|http|https|socks5):\/\//i.test(l));
+      return { ok: true, lines };
+    } catch (err) {
+      return { ok: false, error: err?.message || '拉取订阅超时或被拦截' };
+    }
+  });
+
+  // 真实 Cookie 管理
+  ipcMain.handle('cookie:get', async (_e, { partition, url }) => {
+    const ses = session.fromPartition(partition);
+    const filter = url ? { url } : {};
+    const cookies = await ses.cookies.get(filter);
+    return { ok: true, cookies };
+  });
+
+  ipcMain.handle('cookie:setMany', async (_e, { partition, cookies }) => {
+    const ses = session.fromPartition(partition);
+    let success = 0;
+    let failed = 0;
+    for (const c of cookies) {
+      try {
+        const domain = (c.domain || '').replace(/^\./, '');
+        const protocol = c.secure ? 'https://' : 'http://';
+        const url = c.url || (domain ? `${protocol}${domain}${c.path || '/'}` : '');
+        if (!url || !c.name) {
+          failed++;
+          continue;
+        }
+        await ses.cookies.set({
+          url,
+          name: c.name,
+          value: String(c.value ?? ''),
+          domain: c.domain,
+          path: c.path || '/',
+          secure: Boolean(c.secure),
+          httpOnly: Boolean(c.httpOnly),
+          expirationDate: c.expirationDate
+        });
+        success++;
+      } catch {
+        failed++;
+      }
+    }
+    return { ok: true, success, failed };
+  });
+
+  ipcMain.handle('cookie:clear', async (_e, { partition }) => {
+    const ses = session.fromPartition(partition);
+    await ses.clearStorageData({ storages: ['cookies'] });
+    return { ok: true };
+  });
+
+  // 技能中心
+  ipcMain.handle('skills:scan', (_e, { extraDirs = [] } = {}) => {
+    const results = [];
+    collectSkillFiles(BUILTIN_SKILLS_DIR, '内置技能库', results);
+    collectSkillFiles(getUserSkillsDir(), '个人技能库', results);
+    for (const d of extraDirs) {
+      if (d && fs.existsSync(d)) {
+        collectSkillFiles(d, path.basename(d) || '外部目录', results);
+      }
+    }
+    return { ok: true, skills: results };
+  });
+
+  ipcMain.handle('skills:save', (_e, { slug, name, description, body }) => {
+    const safeSlug = (slug || name || 'custom-skill')
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || `skill-${Date.now()}`;
+    const dir = path.join(getUserSkillsDir(), safeSlug);
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, 'SKILL.md');
+    const fullContent = `---\nname: ${name}\ndescription: ${description || '自定义本地技能'}\n---\n\n${body}\n`;
+    fs.writeFileSync(filePath, fullContent, 'utf8');
+    return { ok: true, filePath };
+  });
+
+  ipcMain.handle('skills:fetchGithub', async (_e, { url }) => {
+    let rawUrl = (url || '').trim();
+    if (!rawUrl) return { ok: false, error: '链接不能为空' };
+    if (rawUrl.includes('github.com/') && rawUrl.includes('/blob/')) {
+      rawUrl = rawUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace('/blob/', '/');
+    }
+    try {
+      const res = await fetchViaSession(session.defaultSession, rawUrl, 10000);
+      if (res.status < 200 || res.status >= 300) {
+        return { ok: false, error: `下载失败，状态码 ${res.status}` };
+      }
+      const slug = `gh-${Date.now().toString(36)}`;
+      const dir = path.join(getUserSkillsDir(), slug);
+      fs.mkdirSync(dir, { recursive: true });
+      const filePath = path.join(dir, 'SKILL.md');
+      fs.writeFileSync(filePath, res.body, 'utf8');
+      return { ok: true, filePath, skill: parseSkillMarkdown(res.body, filePath, '个人技能库') };
+    } catch (err) {
+      return { ok: false, error: err?.message || '网络拉取失败' };
+    }
+  });
+
+  ipcMain.handle('skills:pickDir', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: '选择包含 SKILL.md 的本地技能目录',
+      properties: ['openDirectory']
+    });
+    if (canceled || !filePaths?.[0]) return { canceled: true };
+    return { ok: true, dir: filePaths[0] };
+  });
+
+  // 探测本机可一键唤起的常用工具（自动区分 macOS /Applications 与 Windows 路径）
+  ipcMain.handle('launcher:detectApps', () => {
+    const homeDir = app.getPath('home');
+    const macAntigravitySkills = path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'skills');
+
+    if (IS_MAC) {
+      const candidates = [
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          short: 'AG',
+          color: '#38bdf8',
+          paths: ['/Applications/Antigravity.app', path.join(homeDir, 'Applications', 'Antigravity.app')]
+        },
+        {
+          id: 'cursor',
+          name: 'Cursor',
+          short: 'CU',
+          color: '#a855f7',
+          paths: ['/Applications/Cursor.app', path.join(homeDir, 'Applications', 'Cursor.app')]
+        },
+        {
+          id: 'vscode',
+          name: 'VS Code',
+          short: 'VS',
+          color: '#3b82f6',
+          paths: ['/Applications/Visual Studio Code.app', path.join(homeDir, 'Applications', 'Visual Studio Code.app')]
+        },
+        {
+          id: 'chrome',
+          name: 'Chrome',
+          short: 'CH',
+          color: '#22c55e',
+          paths: ['/Applications/Google Chrome.app']
+        },
+        {
+          id: 'safari',
+          name: 'Safari',
+          short: 'SF',
+          color: '#0ea5e9',
+          paths: ['/Applications/Safari.app']
+        }
+      ];
+
+      return {
+        apps: candidates.map((item) => {
+          const found = item.paths.find((p) => fs.existsSync(p));
+          return {
+            id: item.id,
+            name: item.name,
+            short: item.short,
+            color: item.color,
+            execPath: found || '',
+            installed: Boolean(found)
+          };
+        }),
+        detectedSkillDirs: fs.existsSync(macAntigravitySkills) ? [macAntigravitySkills] : []
+      };
+    }
+
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const candidates = [
+      {
+        id: 'antigravity',
+        name: 'Antigravity',
+        short: 'AG',
+        color: '#38bdf8',
+        paths: [
+          path.join(localAppData, 'Programs', 'antigravity', 'Antigravity.exe'),
+          path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe')
+        ]
+      },
+      {
+        id: 'cursor',
+        name: 'Cursor',
+        short: 'CU',
+        color: '#a855f7',
+        paths: [path.join(localAppData, 'Programs', 'cursor', 'Cursor.exe')]
+      },
+      {
+        id: 'vscode',
+        name: 'VS Code',
+        short: 'VS',
+        color: '#3b82f6',
+        paths: [
+          path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+          path.join(programFiles, 'Microsoft VS Code', 'Code.exe')
+        ]
+      },
+      {
+        id: 'chrome',
+        name: 'Chrome',
+        short: 'CH',
+        color: '#22c55e',
+        paths: [
+          path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+          path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe')
+        ]
+      },
+      {
+        id: 'edge',
+        name: 'Edge',
+        short: 'ED',
+        color: '#06b6d4',
+        paths: [
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+        ]
+      }
+    ];
+
+    return {
+      apps: candidates.map((item) => {
+        const found = item.paths.find((p) => fs.existsSync(p));
+        return {
+          id: item.id,
+          name: item.name,
+          short: item.short,
+          color: item.color,
+          execPath: found || '',
+          installed: Boolean(found)
+        };
+      }),
+      detectedSkillDirs: fs.existsSync(macAntigravitySkills) ? [macAntigravitySkills] : []
+    };
+  });
+
+  ipcMain.handle('launcher:launch', async (_e, { execPath }) => {
+    if (!execPath || !fs.existsSync(execPath)) {
+      return { ok: false, error: '未找到该程序路径' };
+    }
+    try {
+      if (IS_MAC) {
+        const child = spawn('open', ['-a', execPath], { detached: true, stdio: 'ignore' });
+        child.unref();
+        return { ok: true };
+      }
+      const child = spawn(execPath, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+      return { ok: true };
+    } catch (err) {
+      const openErr = await shell.openPath(execPath);
+      return openErr ? { ok: false, error: openErr } : { ok: true };
+    }
+  });
+
+  ipcMain.handle('system:openPath', async (_e, targetPath) => {
+    if (!targetPath) return { ok: false };
+    await shell.openPath(targetPath);
+    return { ok: true };
+  });
+
+  ipcMain.handle('system:openExternal', async (_e, url) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('system:copyText', (_e, text) => {
+    clipboard.writeText(String(text || ''));
+    return { ok: true };
+  });
+
+  // 自动拉取任意目标网站的标题与高清官方图标（转为 data URI 持久化保存，永不裂图）
+  ipcMain.handle('system:fetchSiteMeta', async (_e, { url }) => {
+    let raw = (url || '').trim();
+    if (!raw) return { ok: false, error: '请先输入网址' };
+    if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(raw);
+    } catch {
+      return { ok: false, error: '网址格式不正确' };
+    }
+
+    const origin = parsedUrl.origin;
+    const hostname = parsedUrl.hostname;
+    let siteTitle = '';
+    const iconCandidates = [];
+
+    const fetchBinaryAsDataUrl = (targetUrl, timeoutMs = 5500) =>
+      new Promise((resolve) => {
+        let settled = false;
+        const req = net.request({ method: 'GET', url: targetUrl, session: session.defaultSession });
+        req.setHeader('User-Agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36');
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { req.abort(); } catch {}
+            resolve(null);
+          }
+        }, timeoutMs);
+        req.on('response', (res) => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(null);
+            }
+            return;
+          }
+          const ctHeader = res.headers['content-type'];
+          const ct = (Array.isArray(ctHeader) ? ctHeader[0] : ctHeader || 'image/png').split(';')[0].trim();
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              const buf = Buffer.concat(chunks);
+              if (buf.length < 40 || buf.length > 512 * 1024 || ct.includes('text/html')) {
+                resolve(null);
+                return;
+              }
+              const mime = ct.startsWith('image/') ? ct : targetUrl.endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+              resolve(`data:${mime};base64,${buf.toString('base64')}`);
+            }
+          });
+        });
+        req.on('error', () => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(null);
+          }
+        });
+        req.end();
+      });
+
+    try {
+      const res = await fetchViaSession(session.defaultSession, raw, 5500);
+      if (res.status >= 200 && res.status < 400 && res.body) {
+        const html = res.body.slice(0, 60000);
+        const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        if (titleMatch) {
+          siteTitle = titleMatch[1].replace(/\s+/g, ' ').trim().split(/\s[-|—·]\s/)[0].trim().slice(0, 18);
+        }
+        const linkRegex = /<link\b[^>]*rel=["'][^"']*icon[^"']*["'][^>]*>/gi;
+        let m;
+        while ((m = linkRegex.exec(html)) !== null) {
+          const hrefMatch = m[0].match(/href=["']([^"']+)["']/i);
+          if (hrefMatch && hrefMatch[1]) {
+            try {
+              iconCandidates.push(new URL(hrefMatch[1], origin).toString());
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+
+    iconCandidates.push(`${origin}/favicon.ico`);
+    iconCandidates.push(`https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(hostname)}`);
+
+    let iconUrl = '';
+    for (const cand of iconCandidates) {
+      const dataUrl = await fetchBinaryAsDataUrl(cand, 5000);
+      if (dataUrl) {
+        iconUrl = dataUrl;
+        break;
+      }
+    }
+
+    const fallbackName = hostname.replace(/^www\./i, '').split('.')[0];
+    const cleanName = siteTitle || (fallbackName ? fallbackName.charAt(0).toUpperCase() + fallbackName.slice(1) : '自定义站点');
+    return {
+      ok: true,
+      url: raw,
+      name: cleanName,
+      iconUrl,
+      badge: cleanName.slice(0, 2).toUpperCase()
+    };
+  });
+
+  // 真实原生截取指定隔离 webview 画面并直接写入系统剪贴板（可直接 Ctrl+V 发图）
+  ipcMain.handle('webview:captureToClipboard', async (_e, { webContentsId }) => {
+    try {
+      const wc = webContents.fromId(Number(webContentsId));
+      if (!wc || wc.isDestroyed()) return { ok: false, error: '当前窗口未就绪' };
+      const img = await wc.capturePage();
+      clipboard.writeImage(img);
+      const size = img.getSize();
+      return { ok: true, width: size.width, height: size.height };
+    } catch (err) {
+      return { ok: false, error: err?.message || '截图失败' };
+    }
+  });
+
+  // 精确汇总当前全部隔离进程真实内存占用（MB）
+  ipcMain.handle('system:getMemory', () => {
+    try {
+      const metrics = app.getAppMetrics();
+      const totalKB = metrics.reduce((sum, m) => sum + (m.memory?.workingSetSize || 0), 0);
+      return {
+        ok: true,
+        memoryMB: Math.round(totalKB / 1024),
+        processCount: metrics.length
+      };
+    } catch {
+      return { ok: false, memoryMB: 0, processCount: 0 };
+    }
+  });
+
+  // 响应用户主动点击：在桌面创建快捷启动方式（自动适配 macOS 与 Windows）
+  ipcMain.handle('system:createDesktopShortcut', () => {
+    return new Promise((resolve) => {
+      try {
+        const desktopDir = app.getPath('desktop');
+        if (IS_MAC) {
+          const cmdPath = path.join(desktopDir, 'AIHUB工作室.command');
+          const script = `#!/bin/bash\ncd "${PROJECT_ROOT}"\n./启动-AIHUB工作室.command\n`;
+          fs.writeFileSync(cmdPath, script, 'utf8');
+          fs.chmodSync(cmdPath, 0o755);
+          resolve({ ok: true, lnkPath: cmdPath });
+          return;
+        }
+        const lnkPath = path.join(desktopDir, '千机阁.lnk');
+        const targetVbs = path.join(PROJECT_ROOT, '无黑窗启动-千机阁.vbs');
+        const iconPath = path.join(PROJECT_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+        const psScript = `
+$ws = New-Object -ComObject WScript.Shell;
+$s = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}');
+$s.TargetPath = 'wscript.exe';
+$s.Arguments = '"${targetVbs.replace(/"/g, '""')}"';
+$s.WorkingDirectory = '${PROJECT_ROOT.replace(/'/g, "''")}';
+$s.IconLocation = '${iconPath.replace(/'/g, "''")},0';
+$s.Description = '千机阁 · 多 AI 独立隔离协作工作室';
+$s.Save();
+`;
+        const child = spawn('powershell.exe', ['-NoProfile', '-Command', psScript], { windowsHide: true });
+        child.on('exit', (code) => {
+          if (code === 0) resolve({ ok: true, lnkPath });
+          else resolve({ ok: false, error: '创建桌面快捷方式失败' });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || '创建失败' });
+      }
+    });
+  });
+
+  // 高速免密钥单条/批量翻译接口（优先高速 Google 翻译免费端点，失败自动回退 MyMemory，支撑全网页自动中文化）
+  async function fastTranslateBatch(texts, targetLang = 'zh-CN') {
+    if (!Array.isArray(texts) || texts.length === 0) return [];
+    const delimiter = '\n|||AIHUB_SEP|||\n';
+    const joined = texts.join(delimiter);
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
+      const res = await fetchViaSession(session.defaultSession, url, 6000);
+      const data = JSON.parse(res.body);
+      if (Array.isArray(data?.[0])) {
+        const full = data[0].map((seg) => seg[0] || '').join('');
+        const parts = full.split(/\s*\|\|\|AIHUB_SEP\|\|\|\s*/);
+        if (parts.length === texts.length) return parts.map((p) => p.trim());
+      }
+    } catch {}
+
+    // 回退逐条极简翻译（仅处理前 12 条避免超时）
+    const out = [];
+    for (let i = 0; i < texts.length; i++) {
+      if (i >= 12) {
+        out.push(texts[i]);
+        continue;
+      }
+      try {
+        const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(texts[i].slice(0, 300))}&langpair=en|zh-CN`;
+        const res = await fetchViaSession(session.defaultSession, url, 4500);
+        const data = JSON.parse(res.body);
+        out.push(data?.responseData?.translatedText || texts[i]);
+      } catch {
+        out.push(texts[i]);
+      }
+    }
+    return out;
+  }
+
+  ipcMain.handle('system:translateBatch', async (_e, { texts = [], to = 'zh-CN' }) => {
+    try {
+      const translated = await fastTranslateBatch(texts, to);
+      return { ok: true, translated };
+    } catch (err) {
+      return { ok: false, translated: texts, error: err?.message || '批量翻译失败' };
+    }
+  });
+
+  ipcMain.handle('system:translate', async (_e, { text, from = 'auto', to = 'zh-CN' }) => {
+    const clean = (text || '').trim();
+    if (!clean) return { ok: true, translated: '' };
+    const isMostlyChinese = /[\u4e00-\u9fa5]/.test(clean);
+    const sourceLang = from === 'auto' ? (isMostlyChinese ? 'zh-CN' : 'en') : from;
+    const targetLang = to === 'auto' ? (isMostlyChinese ? 'en' : 'zh-CN') : to;
+    try {
+      const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(clean.slice(0, 1200))}`;
+      const gRes = await fetchViaSession(session.defaultSession, gUrl, 5500);
+      const gData = JSON.parse(gRes.body);
+      if (Array.isArray(gData?.[0])) {
+        const translated = gData[0].map((seg) => seg[0] || '').join('');
+        if (translated) return { ok: true, translated, sourceLang, targetLang };
+      }
+    } catch {}
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 500))}&langpair=${encodeURIComponent(sourceLang)}|${encodeURIComponent(targetLang)}`;
+      const res = await fetchViaSession(session.defaultSession, url, 6000);
+      const data = JSON.parse(res.body);
+      if (data?.responseData?.translatedText) {
+        return { ok: true, translated: data.responseData.translatedText, sourceLang, targetLang };
+      }
+      return { ok: false, error: '翻译接口未返回结果' };
+    } catch (err) {
+      return { ok: false, error: `翻译服务连接失败：${err?.message || '请检查网络'}` };
+    }
+  });
+}
+
+app.whenReady().then(() => {
+  singboxManager = new SingBoxManager(SINGBOX_BIN_PATH, app.getPath('userData'));
+  mcpServer = new LocalMcpServer(app.getPath('userData'), {
+    listAccounts: async () => {
+      const file = getStateFilePath();
+      if (!fs.existsSync(file)) return [];
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return (data.accounts || []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        platform: a.platform,
+        status: a.status,
+        ip: a.ip || null,
+        countryCode: a.countryCode || null,
+        latency: a.latency || null
+      }));
+    },
+    wakeAccount: async (accountId) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mcp:command', { action: 'wake_account', accountId });
+      }
+      return { ok: true, accountId };
+    },
+    sendPrompt: async (accountId, prompt, autoSubmit) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('mcp:command', { action: 'send_prompt', accountId, prompt, autoSubmit });
+      }
+      return { ok: true, accountId, dispatched: true };
+    },
+    getSingboxStatus: async () => singboxManager.getStatus()
+  });
+
+  registerIpcHandlers();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on('before-quit', () => {
+  try {
+    singboxManager?.stop();
+  } catch {}
+  try {
+    mcpServer?.stop();
+  } catch {}
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

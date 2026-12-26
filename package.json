@@ -1,0 +1,74 @@
+{
+  "name": "qianjige-studio",
+  "version": "1.0.0",
+  "description": "千机阁 (QianJi Studio) - 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室",
+  "license": "MIT",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "setup:singbox": "node scripts/download-singbox.mjs",
+    "dev:vite": "vite --port 5173",
+    "build": "vite build",
+    "start": "electron .",
+    "build:start": "vite build && electron .",
+    "pack:win": "vite build && electron-builder --win",
+    "pack:mac": "vite build && electron-builder --mac"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.qianjige.studio",
+    "productName": "千机阁",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      },
+      {
+        "from": "skills",
+        "to": "skills"
+      }
+    ],
+    "win": {
+      "icon": "assets/qianji-logo.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "mac": {
+      "icon": "assets/qianji-logo.png",
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    }
+  }
+}

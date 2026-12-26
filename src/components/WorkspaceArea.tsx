@@ -1,0 +1,1208 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Building2,
+  Camera,
+  ChevronDown,
+  Columns2,
+  Cookie,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Languages,
+  MessageSquareText,
+  Moon,
+  PanelRight,
+  Pin,
+  RefreshCw,
+  RotateCcw,
+  Shield,
+  Wifi,
+  X,
+  Zap
+} from 'lucide-react';
+import { AccountItem, LayoutMode } from '../types';
+import { PLATFORM_PRESETS } from '../data/presets';
+import { BeanAvatar } from './BeanAvatar';
+
+export interface QuotaDetectedInfo {
+  loggedIn: boolean;
+  hasUsagePanel?: boolean;
+  percent?: number;
+  remaining?: string;
+  resetAt?: string;
+  email?: string;
+}
+
+export interface WebviewHandle {
+  injectPrompt: (text: string, autoSubmit?: boolean) => Promise<boolean>;
+  readQuotaInfo: () => Promise<QuotaDetectedInfo>;
+  readLatestReply: () => Promise<string>;
+  reload: () => void;
+  openSubpage: (url: string) => void;
+  getWebContentsId: () => number | null;
+}
+
+interface CardRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex: number;
+}
+
+interface Props {
+  accounts: AccountItem[];
+  openAccountIds: string[];
+  focusedAccountId: string | null;
+  layoutMode: LayoutMode;
+  globalZoom: number;
+  showDispatchPanel: boolean;
+  testingAll: boolean;
+  webviewPreloadUrl: string;
+  onFocusAccount: (id: string) => void;
+  onReloadFocused?: () => void;
+  onCloseAccount: (id: string) => void;
+  onCloseAllAccounts: () => void;
+  onSleepOtherAccounts?: () => void;
+  onSetAccountHomeUrl?: (id: string, url: string) => void;
+  onQuotaDetected?: (id: string, info: QuotaDetectedInfo) => void;
+  onNotify?: (msg: string) => void;
+  onChangeLayout: (mode: LayoutMode) => void;
+  onChangeGlobalZoom: (zoom: number) => void;
+  onUpdateAccountZoom: (id: string, zoom: number) => void;
+  onToggleDispatchPanel: () => void;
+  onOpenOffice: () => void;
+  onOpenGroupChat: () => void;
+  onTestSingleAccount: (id: string) => void;
+  onTestAllAccounts: () => void;
+  onOpenCookie: (id: string) => void;
+  onConfigureAccountProxy?: (acc: AccountItem) => void;
+  onGoProxySettings: () => void;
+  onRegisterHandle: (accountId: string, handle: WebviewHandle | null) => void;
+}
+
+function buildInjectScript(promptText: string, autoSubmit: boolean): string {
+  const safe = JSON.stringify(promptText);
+  return `(() => {
+    const text = ${safe};
+    const candidates = [
+      'textarea[placeholder]',
+      'textarea',
+      'div[contenteditable="true"][role="textbox"]',
+      'div[contenteditable="true"]',
+      'input[type="text"]'
+    ];
+    let el = null;
+    for (const sel of candidates) {
+      const list = Array.from(document.querySelectorAll(sel));
+      el = list.find(node => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 80 && rect.height > 18 && !node.disabled;
+      });
+      if (el) break;
+    }
+    if (!el) return false;
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      el.innerText = text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+    }
+    if (${autoSubmit ? 'true' : 'false'}) {
+      setTimeout(() => {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      }, 160);
+    }
+    return true;
+  })();`;
+}
+
+// 在隔离 webview 内提取可见英文文本（轻量极速，仅抓尚未翻译的英文节点与输入框占位符）
+const EXTRACT_ENGLISH_SCRIPT = `(() => {
+  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA']);
+  const items = [];
+  window.__aihubTransNodes = [];
+  const hasEn = (s) => /[A-Za-z]{2,}/.test(s) && !/[\\u4e00-\\u9fa5]/.test(s);
+  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode()) && items.length < 55) {
+    const parent = node.parentElement;
+    if (!parent || skipTags.has(parent.tagName)) continue;
+    const raw = (node.nodeValue || '').trim();
+    if (raw.length < 2 || raw.length > 220 || !hasEn(raw)) continue;
+    const rect = parent.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    window.__aihubTransNodes.push({ kind: 'text', node, orig: node.nodeValue });
+    items.push(raw);
+  }
+  const inputs = document.querySelectorAll('input[placeholder], textarea[placeholder]');
+  for (const inp of inputs) {
+    if (items.length >= 65) break;
+    const ph = (inp.getAttribute('placeholder') || '').trim();
+    if (ph.length >= 2 && hasEn(ph)) {
+      window.__aihubTransNodes.push({ kind: 'placeholder', el: inp, orig: ph });
+      items.push(ph);
+    }
+  }
+  return items;
+})();`;
+
+function buildApplyTranslationScript(translated: string[]): string {
+  const safe = JSON.stringify(translated);
+  return `(() => {
+    const list = ${safe};
+    const nodes = window.__aihubTransNodes || [];
+    for (let i = 0; i < Math.min(list.length, nodes.length); i++) {
+      const t = list[i];
+      if (!t) continue;
+      const item = nodes[i];
+      if (item.kind === 'text' && item.node) {
+        item.node.nodeValue = t;
+      } else if (item.kind === 'placeholder' && item.el) {
+        item.el.setAttribute('placeholder', t);
+      }
+    }
+    return true;
+  })();`;
+}
+
+// 精准检测当前隔离窗口登录状态，并按 Muse 官方「设置 → 通用 → 使用情况」弹窗结构精确解析真实用量（绝不误扫聊天记录）
+const READ_QUOTA_SCRIPT = `(() => {
+  const url = (location.href || '').toLowerCase();
+  const fullText = document.body?.innerText || '';
+  const bodyHead = fullText.slice(0, 6000);
+  const hasChatBox = Boolean(
+    document.querySelector('textarea, div[contenteditable="true"][role="textbox"], div[contenteditable="true"]')
+  );
+  const isLoginUrl = /\\/login|\\/sign[_-]?in|\\/auth\\/|accounts\\.google\\.com|auth\\.meta\\.com/.test(url);
+  const hasBigLoginForm = Boolean(document.querySelector('input[type="password"]')) || (
+    /log in or create an account|sign in to continue|登录或创建账户|扫码登录/i.test(bodyHead) && !hasChatBox
+  );
+  const loggedIn = !isLoginUrl && !hasBigLoginForm && (hasChatBox || document.cookie.length > 20 || bodyHead.length > 160);
+
+  let hasUsagePanel = false;
+  let percent = undefined;
+  let remaining = undefined;
+  let resetAt = undefined;
+
+  // 严格锚定 Muse 官方「设置 -> 通用 -> 使用情况 / Usage」弹窗区域，彻底避免误读聊天记录
+  const usageAnchor = fullText.search(/(?:使用情况|Usage)\\s*[\\r\\n]+[\\s\\S]{0,180}?(?:免费版|额外的使用额度|周限额重置时间|Extra usage|Weekly limit|Free\\b)/i);
+  if (usageAnchor !== -1) {
+    const seg = fullText.slice(usageAnchor, usageAnchor + 700);
+    hasUsagePanel = true;
+
+    // 1. 解析「免费版」已使用百分比 -> 可用百分比 = 100 - 已使用%
+    const freeBlock = seg.match(/(?:免费版|Free(?:\\s+plan)?)([\\s\\S]{0,180}?)(?=额外的使用额度|Extra usage|升级|Upgrade|$)/i);
+    let freeUsed = undefined;
+    if (freeBlock) {
+      const mUsed = freeBlock[1].match(/(?:已使用|used)\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:used|已使用)/i);
+      if (mUsed) {
+        const raw = Number(mUsed[1] ?? mUsed[2]);
+        if (!Number.isNaN(raw) && raw >= 0 && raw <= 100) {
+          freeUsed = raw;
+          percent = Math.max(0, Math.min(100, 100 - raw));
+        }
+      }
+      const mReset = freeBlock[1].match(/(?:周限额重置时间|Weekly limit resets?)[:：\\s]*([^\\r\\n]{1,24})/i);
+      if (mReset) {
+        resetAt = '重置: ' + mReset[1].trim();
+      }
+    }
+
+    // 2. 解析「额外的使用额度」中的真实剩余词元（如：已使用 2% (剩余 273 亿个词元) 或 2% used (27.3B tokens remaining)）
+    const extraBlock = seg.match(/(?:额外的使用额度|Extra usage)([\\s\\S]{0,220}?)(?=升级|Upgrade|语言|Language|$)/i);
+    let extraUsed = undefined;
+    if (extraBlock) {
+      const mExtraUsed = extraBlock[1].match(/(?:已使用|used)\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:used|已使用)/i);
+      if (mExtraUsed) {
+        const raw = Number(mExtraUsed[1] ?? mExtraUsed[2]);
+        if (!Number.isNaN(raw) && raw >= 0 && raw <= 100) extraUsed = raw;
+      }
+
+      // 中文：剩余 273 亿个词元 / 剩余 1500 万个词元
+      const mRemZh = extraBlock[1].match(/剩余\\s*([\\d.,]+)\\s*(亿|万|百万|千)/);
+      if (mRemZh) {
+        remaining = mRemZh[1].replace(/,/g, '') + mRemZh[2];
+      } else {
+        // 英文：27.3B tokens remaining / 273M remaining
+        const mRemEn = extraBlock[1].match(/([\\d.,]+)\\s*([BMK])\\s*(?:tokens?\\s*)?(?:remaining|left)/i);
+        if (mRemEn) {
+          const num = parseFloat(mRemEn[1].replace(/,/g, ''));
+          const unit = mRemEn[2].toUpperCase();
+          if (unit === 'B' && !Number.isNaN(num)) {
+            const yi = Math.round(num * 10 * 10) / 10;
+            remaining = yi + '亿';
+          } else {
+            remaining = mRemEn[1].replace(/,/g, '') + unit;
+          }
+        }
+      }
+    }
+
+    // 如果只抓到了额外额度已用百分比但没抓到免费版，也按 100 - extraUsed 补齐可用百分比
+    if (percent === undefined && extraUsed !== undefined) {
+      percent = Math.max(0, Math.min(100, 100 - extraUsed));
+    }
+
+    const detailParts = [];
+    if (freeUsed !== undefined) detailParts.push('免费版已用 ' + freeUsed + '%');
+    if (extraUsed !== undefined) detailParts.push('额外额度已用 ' + extraUsed + '%');
+    if (resetAt) detailParts.push(resetAt);
+    if (detailParts.length > 0) resetAt = detailParts.join(' · ');
+  }
+
+  return { loggedIn, hasUsagePanel, percent, remaining, resetAt };
+})();`;
+
+interface SingleWindowProps {
+  account: AccountItem;
+  index: number;
+  focused: boolean;
+  isFloating: boolean;
+  zoom: number;
+  autoChinese: boolean;
+  rect: CardRect;
+  webviewPreloadUrl: string;
+  onFocus: () => void;
+  onClose: () => void;
+  onChangeZoom: (z: number) => void;
+  onSetHomeUrl?: (url: string) => void;
+  onQuotaDetected?: (info: QuotaDetectedInfo) => void;
+  onNotify?: (msg: string) => void;
+  onOpenCookie: () => void;
+  onConfigureProxy?: () => void;
+  onGoProxySettings: () => void;
+  onUpdateRect: (next: Partial<CardRect>) => void;
+  onRegisterHandle: (accountId: string, handle: WebviewHandle | null) => void;
+}
+
+const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
+  account,
+  index,
+  focused,
+  isFloating,
+  zoom,
+  autoChinese,
+  rect,
+  webviewPreloadUrl,
+  onFocus,
+  onClose,
+  onChangeZoom,
+  onSetHomeUrl,
+  onQuotaDetected,
+  onNotify,
+  onOpenCookie,
+  onConfigureProxy,
+  onGoProxySettings,
+  onUpdateRect,
+  onRegisterHandle
+}) => {
+  const webviewRef = useRef<any>(null);
+  const [urlInput, setUrlInput] = useState(account.url);
+  const [subpageUrl, setSubpageUrl] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [domReady, setDomReady] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const translatingRef = useRef(false);
+  const autoChineseRef = useRef(autoChinese);
+  autoChineseRef.current = autoChinese;
+
+  const translateCurrentPage = useCallback(async () => {
+    const wv = webviewRef.current;
+    if (!wv || !window.aihub || translatingRef.current) return;
+    translatingRef.current = true;
+    setTranslating(true);
+    try {
+      const texts: string[] = await wv.executeJavaScript(EXTRACT_ENGLISH_SCRIPT);
+      if (Array.isArray(texts) && texts.length > 0) {
+        const res = await window.aihub.translateBatch({ texts, to: 'zh-CN' });
+        if (res?.ok && Array.isArray(res.translated)) {
+          await wv.executeJavaScript(buildApplyTranslationScript(res.translated));
+        }
+      }
+    } catch {
+      // 忽略页面跳转期间的瞬时取消
+    } finally {
+      translatingRef.current = false;
+      setTranslating(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!domReady) return;
+    try {
+      webviewRef.current?.setZoomFactor(zoom);
+    } catch {}
+  }, [zoom, domReady]);
+
+  useEffect(() => {
+    const wv = webviewRef.current;
+    if (!wv) return;
+    let autoTimer: any = null;
+    let usagePollTimer: any = null;
+    let lastQuotaSig = '';
+
+    const emitQuotaIfChanged = (info: QuotaDetectedInfo | null | undefined) => {
+      if (!info) return;
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}`;
+      if (sig === lastQuotaSig) return;
+      if (info.hasUsagePanel || info.loggedIn) {
+        lastQuotaSig = sig;
+        onQuotaDetected?.(info);
+      }
+    };
+
+    const handle: WebviewHandle = {
+      injectPrompt: async (text, autoSubmit = false) => {
+        try {
+          const ok = await wv.executeJavaScript(buildInjectScript(text, autoSubmit));
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      },
+      readQuotaInfo: async () => {
+        try {
+          const info = await wv.executeJavaScript(READ_QUOTA_SCRIPT);
+          return info || { loggedIn: false };
+        } catch {
+          return { loggedIn: false };
+        }
+      },
+      readLatestReply: async () => {
+        try {
+          const reply = await wv.executeJavaScript(`(() => {
+            const selectors = [
+              '[data-message-author-role="assistant"]',
+              '.markdown-body',
+              '.prose',
+              '[class*="assistant"]',
+              '[class*="message-content"]',
+              '[class*="markdown"]',
+              'article'
+            ];
+            for (const sel of selectors) {
+              const nodes = Array.from(document.querySelectorAll(sel));
+              for (let i = nodes.length - 1; i >= 0; i--) {
+                const t = (nodes[i].innerText || '').trim();
+                if (t.length >= 12) return t.slice(0, 1500);
+              }
+            }
+            return '';
+          })();`);
+          return typeof reply === 'string' ? reply : '';
+        } catch {
+          return '';
+        }
+      },
+      reload: () => {
+        setLoadError(null);
+        try {
+          wv.reload();
+        } catch {}
+      },
+      openSubpage: (url: string) => setSubpageUrl(url),
+      getWebContentsId: () => {
+        try {
+          return wv.getWebContentsId?.() ?? null;
+        } catch {
+          return null;
+        }
+      }
+    };
+    onRegisterHandle(account.id, handle);
+
+    const onDomReady = () => {
+      setDomReady(true);
+      try {
+        wv.setZoomFactor(zoom);
+      } catch {}
+    };
+    const onDidStart = () => {
+      setIsLoading(true);
+      setLoadError(null);
+    };
+    const onDidStop = () => {
+      setIsLoading(false);
+      try {
+        const current = wv.getURL?.();
+        if (current) setUrlInput(current);
+      } catch {}
+      // 页面加载或登录跳转后，自动同步真实登录态与官方使用情况弹窗
+      if (account.category === 'ai') {
+        setTimeout(() => {
+          wv.executeJavaScript(READ_QUOTA_SCRIPT)
+            .then((info: QuotaDetectedInfo) => emitQuotaIfChanged(info))
+            .catch(() => {});
+        }, 1000);
+      }
+      if (autoChineseRef.current) {
+        clearTimeout(autoTimer);
+        autoTimer = setTimeout(() => {
+          translateCurrentPage();
+        }, 500);
+      }
+    };
+
+    // 针对 AI 窗口轻量巡检：只要用户在 Muse 里点开了「设置 -> 通用 -> 使用情况」，1~2 秒内自动精准同步真实额度
+    if (account.category === 'ai') {
+      usagePollTimer = setInterval(() => {
+        try {
+          const curUrl = (wv.getURL?.() || '').toLowerCase();
+          if (!curUrl || curUrl === 'about:blank') return;
+          wv.executeJavaScript(READ_QUOTA_SCRIPT)
+            .then((info: QuotaDetectedInfo) => {
+              if (info?.hasUsagePanel) emitQuotaIfChanged(info);
+            })
+            .catch(() => {});
+        } catch {}
+      }, 2200);
+    }
+
+    const onDidFail = (e: any) => {
+      if (e.errorCode === -3) return;
+      setIsLoading(false);
+      setLoadError(e.errorDescription || '页面连接超时或需要代理');
+    };
+
+    wv.addEventListener('did-start-loading', onDidStart);
+    wv.addEventListener('dom-ready', onDomReady);
+    wv.addEventListener('did-stop-loading', onDidStop);
+    wv.addEventListener('did-fail-load', onDidFail);
+
+    return () => {
+      clearTimeout(autoTimer);
+      if (usagePollTimer) clearInterval(usagePollTimer);
+      onRegisterHandle(account.id, null);
+      wv.removeEventListener('did-start-loading', onDidStart);
+      wv.removeEventListener('dom-ready', onDomReady);
+      wv.removeEventListener('did-stop-loading', onDidStop);
+      wv.removeEventListener('did-fail-load', onDidFail);
+    };
+  }, [account.id, account.category, onRegisterHandle, translateCurrentPage, onQuotaDetected]);
+
+  const navigateTo = (target: string) => {
+    let next = target.trim();
+    if (!next) return;
+    if (!/^https?:\/\//i.test(next)) next = `https://${next}`;
+    setUrlInput(next);
+    setLoadError(null);
+    try {
+      webviewRef.current?.loadURL(next);
+    } catch {}
+  };
+
+  const startDrag = (e: React.MouseEvent) => {
+    if (!isFloating) return;
+    if ((e.target as HTMLElement).closest('button, input')) return;
+    onFocus();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const originX = rect.x;
+    const originY = rect.y;
+
+    const onMove = (ev: MouseEvent) => {
+      onUpdateRect({
+        x: Math.max(0, originX + (ev.clientX - startX)),
+        y: Math.max(0, originY + (ev.clientY - startY))
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startResize = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onFocus();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const originW = rect.width;
+    const originH = rect.height;
+
+    const onMove = (ev: MouseEvent) => {
+      onUpdateRect({
+        width: Math.max(320, originW + (ev.clientX - startX)),
+        height: Math.max(260, originH + (ev.clientY - startY))
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const floatingStyle: React.CSSProperties | undefined = isFloating
+    ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: rect.zIndex }
+    : undefined;
+
+  return (
+    <div
+      className={`browser-card ${focused ? 'focused' : ''} ${isFloating ? 'floating' : ''}`}
+      style={floatingStyle}
+      onMouseDown={onFocus}
+    >
+      <div
+        className="browser-header"
+        onMouseDown={startDrag}
+        style={isFloating ? { cursor: 'grab' } : undefined}
+      >
+        <BeanAvatar variant={account.avatarVariant ?? index} size={22} online />
+        <span
+          style={{
+            fontWeight: 700,
+            fontSize: 12,
+            flexShrink: 0,
+            maxWidth: 118,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis'
+          }}
+          title={account.name}
+        >
+          {account.name}
+        </span>
+
+        <button
+          type="button"
+          className="pill-tag"
+          onClick={(e) => {
+            e.stopPropagation();
+            onConfigureProxy?.();
+          }}
+          style={{
+            fontSize: 10,
+            padding: '2px 6px',
+            flexShrink: 0,
+            cursor: 'pointer',
+            background:
+              account.proxyUrl && account.proxyUrl !== 'system://' && account.proxyUrl !== 'direct://'
+                ? 'var(--accent-soft)'
+                : 'var(--bg-panel-2)',
+            color:
+              account.proxyUrl && account.proxyUrl !== 'system://' && account.proxyUrl !== 'direct://'
+                ? 'var(--accent)'
+                : 'var(--text-secondary)'
+          }}
+          title={`点击为此窗口单独设置独立网络（当前：${account.proxyUrl || '跟随系统代理'}）`}
+        >
+          <Shield size={9} />
+          {account.countryCode || '配网'}
+          {account.latency ? ` ${account.latency}ms` : ''}
+        </button>
+
+        <div className="zoom-chip" title="调整此窗口页面缩放">
+          <button onClick={() => onChangeZoom(Math.max(0.55, Number((zoom - 0.1).toFixed(2))))}>-</button>
+          <span style={{ minWidth: 30, textAlign: 'center', fontWeight: 700 }}>{Math.round(zoom * 100)}%</span>
+          <button onClick={() => onChangeZoom(Math.min(1.25, Number((zoom + 0.1).toFixed(2))))}>+</button>
+        </div>
+
+        <button className="mini-icon-btn" title="后退" onClick={() => { try { webviewRef.current?.goBack(); } catch {} }}>
+          <ArrowLeft size={13} />
+        </button>
+        <button className="mini-icon-btn" title="刷新" onClick={() => { setLoadError(null); try { webviewRef.current?.reload(); } catch {} }}>
+          <RefreshCw size={12} />
+        </button>
+
+        <form
+          style={{ flex: 1, display: 'flex' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            navigateTo(urlInput);
+          }}
+        >
+          <input
+            className="browser-url-input"
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="输入网址回车跳转..."
+          />
+        </form>
+
+        <button
+          className="mini-icon-btn"
+          title="一键截取当前网页高清图到剪贴板（直接 Ctrl+V 发送）"
+          onClick={async () => {
+            const wcId = webviewRef.current?.getWebContentsId?.();
+            if (!wcId || !window.aihub) return;
+            const res = await window.aihub.captureWebview({ webContentsId: wcId });
+            if (res.ok) onNotify?.(`已截取「${account.name}」网页画面到剪贴板，按 Ctrl+V 即可粘贴`);
+            else onNotify?.(res.error || '截图失败');
+          }}
+        >
+          <Camera size={12} />
+        </button>
+        <button
+          className="mini-icon-btn"
+          title="把当前网址设为该账号的默认主页"
+          onClick={() => onSetHomeUrl?.(urlInput)}
+        >
+          <Pin size={12} />
+        </button>
+        <button
+          className="mini-icon-btn"
+          title="立即把当前页面英文翻译为简体中文"
+          onClick={translateCurrentPage}
+          style={translating ? { color: 'var(--accent)' } : undefined}
+        >
+          <Languages size={12} color={translating ? 'var(--accent)' : '#2563eb'} />
+        </button>
+        <button
+          className="mini-icon-btn"
+          title="直达该平台官方登录页"
+          onClick={() => {
+            const preset = PLATFORM_PRESETS.find((p) => p.name === account.platform);
+            navigateTo(preset?.loginUrl || account.url);
+          }}
+        >
+          <KeyRound size={12} color="var(--accent)" />
+        </button>
+        <button className="mini-icon-btn" title="Cookie 管理" onClick={onOpenCookie}>
+          <Cookie size={12} />
+        </button>
+        <button className="mini-icon-btn" title="在系统浏览器打开" onClick={() => window.aihub?.openExternal(urlInput)}>
+          <ExternalLink size={12} />
+        </button>
+        <button className="mini-icon-btn" title="关闭窗口并进入休眠" onClick={onClose}>
+          <X size={13} />
+        </button>
+      </div>
+
+      <div className="webview-wrap">
+        {isLoading && <div className="webview-progress-bar" />}
+        <webview
+          ref={webviewRef}
+          src={account.url}
+          partition={account.partition}
+          preload={webviewPreloadUrl || undefined}
+          useragent={account.userAgent || undefined}
+          allowpopups={true}
+        />
+
+        {loadError && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'var(--bg-panel)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+              textAlign: 'center',
+              gap: 10,
+              zIndex: 15
+            }}
+          >
+            <Globe size={32} color="var(--warning)" />
+            <div style={{ fontSize: 14, fontWeight: 700 }}>该页面未能连接</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', maxWidth: 300, lineHeight: 1.6 }}>
+              原因：{loadError}。海外站点请确认电脑代理已开启，或在「代理池」中为此账号绑定独立端口。
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-primary btn-sm" onClick={() => { setLoadError(null); webviewRef.current?.reload(); }}>
+                <RotateCcw size={12} /> 重试
+              </button>
+              <button className="btn btn-sm" onClick={onGoProxySettings}>
+                <Globe size={12} /> 去配代理
+              </button>
+            </div>
+          </div>
+        )}
+
+        {subpageUrl && (
+          <div className="subpage-overlay">
+            <div className="subpage-bar">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <button className="btn btn-primary btn-sm" onClick={() => setSubpageUrl(null)}>
+                  <ArrowLeft size={12} /> 返回原列表（保留滚动条）
+                </button>
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {subpageUrl}
+                </span>
+              </div>
+              <button className="mini-icon-btn" onClick={() => setSubpageUrl(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ flex: 1, background: '#fff' }}>
+              <webview
+                src={subpageUrl}
+                partition={account.partition}
+                preload={webviewPreloadUrl || undefined}
+                useragent={account.userAgent || undefined}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {isFloating && <div className="resize-handle" onMouseDown={startResize} title="按住调整浮窗尺寸" />}
+    </div>
+  );
+});
+
+export const WorkspaceArea: React.FC<Props> = ({
+  accounts,
+  openAccountIds,
+  focusedAccountId,
+  layoutMode,
+  globalZoom,
+  showDispatchPanel,
+  testingAll,
+  webviewPreloadUrl,
+  onFocusAccount,
+  onReloadFocused,
+  onCloseAccount,
+  onCloseAllAccounts,
+  onSleepOtherAccounts,
+  onSetAccountHomeUrl,
+  onQuotaDetected,
+  onNotify,
+  onChangeLayout,
+  onChangeGlobalZoom,
+  onUpdateAccountZoom,
+  onToggleDispatchPanel,
+  onOpenOffice,
+  onOpenGroupChat,
+  onTestSingleAccount,
+  onTestAllAccounts,
+  onOpenCookie,
+  onConfigureAccountProxy,
+  onGoProxySettings,
+  onRegisterHandle
+}) => {
+  const [rects, setRects] = useState<Record<string, CardRect>>({});
+  const [openDrop, setOpenDrop] = useState<'none' | 'arrange' | 'multi'>('none');
+  const [connMode, setConnMode] = useState<'web' | 'protocol'>('web');
+  const [autoChinese, setAutoChinese] = useState(true);
+  const topZRef = useRef(10);
+
+  const openAccounts = openAccountIds
+    .map((id) => accounts.find((a) => a.id === id))
+    .filter((a): a is AccountItem => Boolean(a));
+
+  const focusedAccount = accounts.find((a) => a.id === focusedAccountId);
+
+  const getRect = (id: string, index: number): CardRect => {
+    if (rects[id]) return rects[id];
+    return {
+      x: 20 + (index % 4) * 44,
+      y: 16 + (index % 3) * 34,
+      width: 520,
+      height: 520,
+      zIndex: 10 + index
+    };
+  };
+
+  const bringToFront = (id: string, index: number) => {
+    onFocusAccount(id);
+    if (layoutMode !== 'free') return;
+    topZRef.current += 1;
+    const current = getRect(id, index);
+    setRects((prev) => ({ ...prev, [id]: { ...current, zIndex: topZRef.current } }));
+  };
+
+  const isFloating = layoutMode === 'free';
+
+  const getSmartGridStyle = (): React.CSSProperties | undefined => {
+    if (isFloating) return undefined;
+    const count = openAccounts.length;
+    if (count <= 1) return { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' };
+    if (layoutMode === 'tile-1') return { gridTemplateColumns: '1fr', gridTemplateRows: `repeat(${count}, minmax(0, 1fr))` };
+    if (layoutMode === 'tile-2') {
+      const rows = Math.ceil(count / 2);
+      return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+    }
+    if (layoutMode === 'tile-3') {
+      const cols = Math.min(3, count);
+      const rows = Math.ceil(count / cols);
+      return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+    }
+    const cols = Math.min(2, count);
+    const rows = Math.ceil(count / cols);
+    return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+  };
+
+  return (
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, width: '100%' }}>
+      {/* 1:1 复刻原帖红框第二排工作台专属操控条 */}
+      <div className="workspace-subbar">
+        {/* 左侧状态与快捷控制 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <button
+            className="mini-icon-btn"
+            title="立即刷新当前聚焦窗口"
+            disabled={!focusedAccount}
+            onClick={() => onReloadFocused?.()}
+          >
+            <RefreshCw size={12} />
+          </button>
+          <button
+            className="mini-icon-btn"
+            title="关闭当前聚焦窗口"
+            disabled={!focusedAccount}
+            onClick={() => focusedAccount && onCloseAccount(focusedAccount.id)}
+          >
+            <X size={13} />
+          </button>
+
+          <span style={{ fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {focusedAccount ? focusedAccount.name : '未选择账号'}
+          </span>
+
+          {focusedAccount?.category === 'ai' && (
+            <span
+              className="pill-tag"
+              style={{
+                background: typeof focusedAccount.quotaPercent === 'number' ? 'var(--success-soft)' : 'var(--bg-panel-2)',
+                color: typeof focusedAccount.quotaPercent === 'number' ? 'var(--success)' : 'var(--text-muted)',
+                whiteSpace: 'nowrap'
+              }}
+              title={
+                focusedAccount.quotaSyncedAt
+                  ? `上次同步：${focusedAccount.quotaSyncedAt}${focusedAccount.quotaResetAt ? ` · ${focusedAccount.quotaResetAt}` : ''}`
+                  : '在 Muse 网页左下角点「设置 → 通用」打开「使用情况」即可自动同步'
+              }
+            >
+              {typeof focusedAccount.quotaPercent === 'number'
+                ? `可用 ${focusedAccount.quotaPercent}%${focusedAccount.quotaRemaining ? ` · 剩余 ${focusedAccount.quotaRemaining}` : ''}`
+                : '额度待同步'}
+            </span>
+          )}
+
+          {/* 协议 / 网页模式胶囊 */}
+          <div style={{ display: 'inline-flex', background: 'var(--bg-panel-2)', border: '1px solid var(--border)', borderRadius: 7, padding: 1 }}>
+            <button
+              onClick={() => setConnMode('protocol')}
+              style={{
+                border: 'none',
+                borderRadius: 5,
+                padding: '2px 6px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: connMode === 'protocol' ? 'var(--bg-card)' : 'transparent',
+                color: connMode === 'protocol' ? '#b45309' : 'var(--text-muted)'
+              }}
+              title="休眠号快捷唤醒直连模式"
+            >
+              <Zap size={9} style={{ marginRight: 2 }} />
+              协议
+            </button>
+            <button
+              onClick={() => setConnMode('web')}
+              style={{
+                border: 'none',
+                borderRadius: 5,
+                padding: '2px 6px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: connMode === 'web' ? 'var(--bg-card)' : 'transparent',
+                color: connMode === 'web' ? 'var(--accent)' : 'var(--text-muted)'
+              }}
+              title="独立隔离浏览器网页交互模式"
+            >
+              网页
+            </button>
+          </div>
+
+          <button
+            className="pill-tag"
+            style={{ cursor: 'pointer' }}
+            onClick={() => (focusedAccount && onConfigureAccountProxy ? onConfigureAccountProxy(focusedAccount) : onGoProxySettings())}
+            title="点击为当前聚焦窗口单独设置独立网络代理"
+          >
+            <Globe size={10} />
+            {focusedAccount?.proxyUrl === 'direct://'
+              ? '本地直连'
+              : focusedAccount?.proxyUrl && focusedAccount.proxyUrl !== 'system://'
+                ? '独立代理'
+                : '系统代理'}
+          </button>
+
+          <button
+            className="pill-tag"
+            style={{
+              cursor: 'pointer',
+              color: focusedAccount?.ip ? 'var(--success)' : 'var(--accent-2)',
+              background: focusedAccount?.ip ? 'var(--success-soft)' : 'var(--bg-panel-2)'
+            }}
+            onClick={() => focusedAccount && onTestSingleAccount(focusedAccount.id)}
+            title="点击立即检测当前账号出口 IP 与延迟"
+          >
+            {focusedAccount?.ip ? `IP ${focusedAccount.ip} · ${focusedAccount.latency || 0}ms` : 'IP 未测'}
+          </button>
+        </div>
+
+        {/* 右侧原帖快捷操作按钮（紧凑防裁切） */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, position: 'relative', flexShrink: 0 }}>
+          <button
+            className={`btn btn-sm ${autoChinese ? 'btn-primary' : ''}`}
+            style={{ padding: '3px 7px', fontSize: 11 }}
+            onClick={() => setAutoChinese((v) => !v)}
+            title="开启后所有打开的英文海外页面会自动极速译为简体中文"
+          >
+            <Languages size={11} /> {autoChinese ? '自动中文:开' : '自动中文:关'}
+          </button>
+
+          <button
+            className={`btn btn-sm ${showDispatchPanel ? 'btn-primary' : ''}`}
+            style={{ padding: '3px 7px', fontSize: 11 }}
+            onClick={onToggleDispatchPanel}
+            title="展开或收起右侧多号拆单控制台"
+          >
+            <PanelRight size={11} /> 面板
+          </button>
+
+          <button
+            className="btn btn-sm"
+            style={{ padding: '3px 7px', fontSize: 11, background: 'linear-gradient(135deg, #4f46e5, #7c3aed)', color: '#fff', border: 'none' }}
+            onClick={onOpenOffice}
+            title="打开 2D 机能办公室实时看板"
+          >
+            <Building2 size={11} /> 办公室
+          </button>
+
+          <button className="btn btn-sm" style={{ padding: '3px 7px', fontSize: 11 }} onClick={onTestAllAccounts} disabled={testingAll} title="一键全员并发测 IP">
+            <Wifi size={11} color="#2563eb" /> {testingAll ? '测速' : '测IP'}
+          </button>
+
+          {/* 排列窗口下拉 */}
+          <div style={{ position: 'relative' }}>
+            <button
+              className="btn btn-sm"
+              style={{ padding: '3px 7px', fontSize: 11 }}
+              onClick={() => setOpenDrop((d) => (d === 'arrange' ? 'none' : 'arrange'))}
+            >
+              <Columns2 size={11} /> 排列 <ChevronDown size={10} />
+            </button>
+            {openDrop === 'arrange' && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 30,
+                  width: 136,
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  padding: 5,
+                  boxShadow: 'var(--shadow-lg)',
+                  zIndex: 80,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2
+                }}
+              >
+                {(
+                  [
+                    { id: 'tile-1', label: '单屏铺满 (1屏)' },
+                    { id: 'tile-2', label: '左右并排 (2屏)' },
+                    { id: 'tile-3', label: '三列平铺 (3屏)' },
+                    { id: 'tile-4', label: '四宫格 (2×2)' },
+                    { id: 'free', label: '自由浮窗叠放' }
+                  ] as { id: LayoutMode; label: string }[]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      onChangeLayout(item.id);
+                      setOpenDrop('none');
+                    }}
+                    style={{
+                      border: 'none',
+                      borderRadius: 6,
+                      padding: '6px 8px',
+                      textAlign: 'left',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      background: layoutMode === item.id ? 'var(--accent-soft)' : 'transparent',
+                      color: layoutMode === item.id ? 'var(--accent)' : 'var(--text-primary)'
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 多屏缩放 & 全部休眠下拉 */}
+          <div style={{ position: 'relative' }}>
+            <button
+              className="btn btn-sm"
+              style={{ padding: '3px 7px', fontSize: 11 }}
+              onClick={() => setOpenDrop((d) => (d === 'multi' ? 'none' : 'multi'))}
+            >
+              {Math.round(globalZoom * 100)}% <ChevronDown size={10} />
+            </button>
+            {openDrop === 'multi' && (
+              <div
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 30,
+                  width: 148,
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  padding: 6,
+                  boxShadow: 'var(--shadow-lg)',
+                  zIndex: 80,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 3
+                }}
+              >
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 6px' }}>全局页面缩放</div>
+                {[1.0, 0.9, 0.8, 1.1].map((z) => (
+                  <button
+                    key={z}
+                    onClick={() => {
+                      onChangeGlobalZoom(z);
+                      setOpenDrop('none');
+                    }}
+                    style={{
+                      border: 'none',
+                      borderRadius: 6,
+                      padding: '5px 8px',
+                      textAlign: 'left',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      background: Math.abs(globalZoom - z) < 0.03 ? 'var(--accent-soft)' : 'transparent',
+                      color: Math.abs(globalZoom - z) < 0.03 ? 'var(--accent)' : 'var(--text-primary)'
+                    }}
+                  >
+                    {z === 1.0 ? '100% 原生高清' : `缩放 ${Math.round(z * 100)}%`}
+                  </button>
+                ))}
+                <div style={{ height: 1, background: 'var(--border)', margin: '2px 0' }} />
+                {onSleepOtherAccounts && openAccounts.length > 1 && (
+                  <button
+                    onClick={() => {
+                      onSleepOtherAccounts();
+                      setOpenDrop('none');
+                    }}
+                    style={{
+                      border: 'none',
+                      borderRadius: 6,
+                      padding: '5px 8px',
+                      textAlign: 'left',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      background: 'transparent',
+                      color: 'var(--accent)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5
+                    }}
+                  >
+                    <Zap size={12} /> 仅留当前窗省内存
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    onCloseAllAccounts();
+                    setOpenDrop('none');
+                  }}
+                  style={{
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    textAlign: 'left',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    background: 'transparent',
+                    color: 'var(--danger)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5
+                  }}
+                >
+                  <Moon size={12} /> 全部窗口休眠
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button className="btn btn-sm" style={{ padding: '3px 7px', fontSize: 11 }} onClick={onOpenGroupChat} title="同一条消息一键同步发给多个 AI 账号">
+            <MessageSquareText size={11} color="var(--accent)" /> 群发
+          </button>
+        </div>
+      </div>
+
+      {openAccounts.length === 0 ? (
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 12,
+            color: 'var(--text-secondary)',
+            paddingBottom: 60
+          }}
+        >
+          <BeanAvatar variant={0} size={62} online />
+          <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--text-primary)' }}>
+            所有账号目前都在咖啡区休眠中
+          </div>
+          <div style={{ fontSize: 12.5, maxWidth: 420, textAlign: 'center', lineHeight: 1.65 }}>
+            先在最左侧点选平台（Muse / ChatGPT / DeepSeek / 自媒体矩阵等），再点对应账号即可秒开独立隔离窗口。
+          </div>
+        </div>
+      ) : (
+        <div className={isFloating ? 'workspace-free' : 'workspace-grid'} style={getSmartGridStyle()}>
+          {openAccounts.map((acc, idx) => (
+            <IsolatedBrowserCard
+              key={acc.id}
+              account={acc}
+              index={idx}
+              focused={focusedAccountId === acc.id}
+              isFloating={isFloating}
+              zoom={acc.zoomFactor ?? globalZoom}
+              autoChinese={autoChinese}
+              rect={getRect(acc.id, idx)}
+              webviewPreloadUrl={webviewPreloadUrl}
+              onFocus={() => bringToFront(acc.id, idx)}
+              onClose={() => onCloseAccount(acc.id)}
+              onChangeZoom={(z) => onUpdateAccountZoom(acc.id, z)}
+              onSetHomeUrl={(u) => onSetAccountHomeUrl?.(acc.id, u)}
+              onQuotaDetected={(info) => onQuotaDetected?.(acc.id, info)}
+              onNotify={onNotify}
+              onOpenCookie={() => onOpenCookie(acc.id)}
+              onConfigureProxy={() => onConfigureAccountProxy?.(acc)}
+              onGoProxySettings={onGoProxySettings}
+              onUpdateRect={(next) => {
+                const cur = getRect(acc.id, idx);
+                setRects((prev) => ({ ...prev, [acc.id]: { ...cur, ...next } }));
+              }}
+              onRegisterHandle={onRegisterHandle}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

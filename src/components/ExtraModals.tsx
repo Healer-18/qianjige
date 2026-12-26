@@ -1,0 +1,490 @@
+import React, { useEffect, useState } from 'react';
+import { Bot, CheckCircle2, Copy, FolderOpen, Monitor, Play, Server, Sparkles, Square, Users, Wifi, X } from 'lucide-react';
+import { AccountItem, DetectedApp, McpStatus } from '../types';
+
+/* ============ 1. AI 管家智能诊断抽屉 ============ */
+export const AiButlerModal: React.FC<{
+  open: boolean;
+  accounts: AccountItem[];
+  openAccountIds: string[];
+  onClose: () => void;
+  onTestAll: () => void;
+  onAutoArrangeDesks: () => void;
+  onOpenOffice: () => void;
+  onOpenProxy: () => void;
+  onWakeTopAi: () => void;
+  onSleepOthers?: () => void;
+}> = ({
+  open,
+  accounts,
+  openAccountIds,
+  onClose,
+  onTestAll,
+  onAutoArrangeDesks,
+  onOpenOffice,
+  onOpenProxy,
+  onWakeTopAi,
+  onSleepOthers
+}) => {
+  const [memInfo, setMemInfo] = useState<{ memoryMB: number; processCount: number } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      window.aihub?.getSystemMemory().then((res) => {
+        if (res?.ok) setMemInfo({ memoryMB: res.memoryMB, processCount: res.processCount });
+      });
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const slowCount = accounts.filter((a) => a.latency && a.latency > 1000).length;
+  const testedCount = accounts.filter((a) => Boolean(a.ip)).length;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" style={{ width: 540, maxWidth: '92vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Bot size={17} color="var(--accent)" />
+            AI 管家 · 全局巡检与一键调度
+          </span>
+          <button className="mini-icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card" style={{ background: 'var(--bg-panel-2)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div style={{ fontWeight: 800, fontSize: 13 }}>当前工作台健康摘要</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+              • 共托管 <strong>{accounts.length}</strong> 个独立隔离环境，当前在线运行 <strong>{openAccountIds.length}</strong> 窗。<br />
+              • 已完成实测出口 IP 账号：<strong>{testedCount}/{accounts.length}</strong> 个。<br />
+              • 超过 1000ms 的高延迟慢节点：<strong>{slowCount}</strong> 个。<br />
+              • 当前实时内存占用：<strong>{memInfo ? `${memInfo.memoryMB} MB（${memInfo.processCount} 个隔离进程）` : '读取中...'}</strong>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button className="btn btn-primary" onClick={() => { onClose(); onTestAll(); }}>
+              <Wifi size={13} /> 一键全员出口体检
+            </button>
+            <button className="btn" onClick={() => { onClose(); onWakeTopAi(); }}>
+              <Play size={13} /> 一键唤醒主力 3 连屏
+            </button>
+            {onSleepOthers && (
+              <button className="btn" onClick={() => { onClose(); onSleepOthers(); }}>
+                <CheckCircle2 size={13} color="var(--success)" /> 仅留当前窗（释放内存）
+              </button>
+            )}
+            <button className="btn" onClick={() => { onClose(); onAutoArrangeDesks(); onOpenOffice(); }}>
+              <Sparkles size={13} /> 整理并进入 2D 办公室
+            </button>
+            <button className="btn" onClick={() => { onClose(); onOpenProxy(); }}>
+              <CheckCircle2 size={13} /> 打开代理池排查节点
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============ 2. 团队技能套装弹窗 ============ */
+const TEAM_PACKS = [
+  {
+    id: 'video-team',
+    name: '爆款短视频全链路团队',
+    roles: '主控定选题 + 副号1写60秒分镜 + 副号2出AI画面提示词',
+    prompt: '你现在加入「短视频爆款制作团队」。请按高完播率结构输出：1.前3秒强痛点钩子 2.分镜口播脚本 3.画面生图提示词。收到回复“团队已就位”。'
+  },
+  {
+    id: 'xhs-matrix',
+    name: '小红书多号矩阵运营团队',
+    roles: '爆款封面标题 + 真实口语种草正文 + 精准流量标签',
+    prompt: '你现在加入「小红书矩阵团队」。所有输出必须包含：5个20字内高点击标题、短段落口语正文、首图构图建议和8个垂直标签。收到回复“团队已就位”。'
+  },
+  {
+    id: 'global-intel',
+    name: '海外热点情报与改写团队',
+    roles: '抓取 X/YouTube 趋势 + 提炼深度观点 + 一鱼三吃改写',
+    prompt: '你现在加入「海外科技情报团队」。收到热点素材后请依次输出：核心事实3句、商业洞察、X连载推文版与头条深度文章版。收到回复“团队已就位”。'
+  }
+];
+
+export const TeamSkillsModal: React.FC<{
+  open: boolean;
+  accounts: AccountItem[];
+  onClose: () => void;
+  onDeployPack: (accountIds: string[], prompt: string, packName: string) => void;
+}> = ({ open, accounts, onClose, onDeployPack }) => {
+  if (!open) return null;
+  const aiIds = accounts.filter((a) => a.category === 'ai').slice(0, 4).map((a) => a.id);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" style={{ width: 620, maxWidth: '92vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Users size={16} color="var(--accent)" />
+            团队技能套装（一键为多个 AI 账号配置协同岗位）
+          </span>
+          <button className="mini-icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {TEAM_PACKS.map((pack) => (
+            <div key={pack.id} className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <div>
+                <div style={{ fontWeight: 800, fontSize: 13.5 }}>{pack.name}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 3 }}>{pack.roles}</div>
+              </div>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  onDeployPack(aiIds, pack.prompt, pack.name);
+                  onClose();
+                }}
+              >
+                一键装配 ({aiIds.length}号)
+              </button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============ 3. 桌面 AI 与内置本地 MCP 服务弹窗 ============ */
+export const DesktopAiModal: React.FC<{
+  open: boolean;
+  detectedApps: DetectedApp[];
+  userDataDir: string;
+  onClose: () => void;
+  onLaunchApp: (app: DetectedApp) => void;
+  onNotify?: (msg: string) => void;
+}> = ({ open, detectedApps, userDataDir, onClose, onLaunchApp, onNotify }) => {
+  const [mcp, setMcp] = useState<McpStatus | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      window.aihub?.mcpStatus().then((st) => setMcp(st));
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const toggleMcp = async () => {
+    if (!window.aihub) return;
+    setMcpBusy(true);
+    try {
+      if (mcp?.running) {
+        const res = await window.aihub.mcpStop();
+        setMcp(res.status);
+        onNotify?.('已关闭本地 MCP 控制服务');
+      } else {
+        const res = await window.aihub.mcpStart({ port: 17890 });
+        setMcp(res.status);
+        if (res.ok) onNotify?.(`本地 MCP 服务已启动：${res.status.endpoint}`);
+        else onNotify?.(res.error || '启动本地 MCP 服务失败');
+      }
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const copyMcpConfig = () => {
+    if (!mcp) return;
+    const cfg = JSON.stringify(
+      {
+        mcpServers: {
+          'aihub-studio': {
+            url: mcp.endpoint,
+            headers: {
+              Authorization: `Bearer ${mcp.token}`
+            }
+          }
+        }
+      },
+      null,
+      2
+    );
+    window.aihub?.copyText(cfg);
+    onNotify?.('已复制 MCP 客户端配置 JSON，可直接粘贴到 Antigravity / Cursor');
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" style={{ width: 580, maxWidth: '92vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Monitor size={16} color="var(--accent)" />
+            桌面 AI 唤起 & 内置本地 MCP 控制服务
+          </span>
+          <button className="mini-icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* 本地 MCP 服务控制区 */}
+          <div className="card" style={{ background: 'var(--bg-panel-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 800, fontSize: 13 }}>
+                <Server size={15} color="var(--accent)" />
+                <span>内置本地 MCP 服务（支持外部 AI 远程调用多号）</span>
+              </div>
+              <button
+                className={`btn btn-sm ${mcp?.running ? 'btn-danger' : 'btn-primary'}`}
+                disabled={mcpBusy}
+                onClick={toggleMcp}
+              >
+                {mcp?.running ? <><Square size={11} /> 停止服务</> : <><Play size={11} /> 启动 MCP 服务</>}
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              仅监听本机 <code>127.0.0.1:17890</code> 并启用 Bearer 令牌鉴权，暴露 <code>list_accounts</code>、<code>wake_account</code>、<code>send_prompt</code>、<code>get_singbox_status</code> 工具。
+            </div>
+            {mcp && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className={`latency-tag ${mcp.running ? 'fast' : 'mid'}`}>
+                  {mcp.running ? `运行中 · ${mcp.endpoint}` : '未启动'}
+                </span>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    window.aihub?.copyText(mcp.token);
+                    onNotify?.('已复制 Bearer 安全令牌');
+                  }}
+                >
+                  <Copy size={11} /> 复制令牌
+                </button>
+                <button className="btn btn-sm" onClick={copyMcpConfig}>
+                  <Copy size={11} /> 复制 MCP 配置 JSON
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div style={{ fontWeight: 700, fontSize: 12.5, marginTop: 2 }}>本机客户端一键唤起</div>
+          {detectedApps.map((app) => (
+            <div
+              key={app.id}
+              className="card"
+              style={{ padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 8,
+                    background: `${app.color}22`,
+                    color: app.color,
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
+                  {app.short}
+                </span>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>{app.name}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    {app.installed ? app.execPath : '本机默认路径未检测到安装'}
+                  </div>
+                </div>
+              </div>
+              <button
+                className={`btn btn-sm ${app.installed ? 'btn-primary' : ''}`}
+                disabled={!app.installed}
+                onClick={() => {
+                  onLaunchApp(app);
+                  onClose();
+                }}
+              >
+                {app.installed ? '立即唤起' : '未安装'}
+              </button>
+            </div>
+          ))}
+          <button className="btn btn-sm" onClick={() => window.aihub?.openPath(userDataDir)} style={{ marginTop: 2 }}>
+            <FolderOpen size={13} /> 打开本机千机阁数据目录
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============ 4. 效率工具箱弹窗（永不被遮挡，内置实用小工具） ============ */
+const PROMPT_TEMPLATES = [
+  {
+    title: '爆款标题生成器',
+    content: '请围绕主题【填写主题】，生成 10 个高点击率中文标题（融合数字、反差、悬念和痛点，每条不超过 20 字）。'
+  },
+  {
+    title: '长文转 60 秒短视频口播',
+    content: '请把下面内容改写成 60 秒高完播率短视频口播稿，包含：前3秒强钩子、核心干货3点、结尾互动引导。'
+  },
+  {
+    title: '多号防撞车拆单模板',
+    content: '请帮我把目标【填写目标】拆成 6 条切入角度完全不同的子任务，每行只输出 1 条纯文本指令，方便我直接分发给 6 个副号。'
+  },
+  {
+    title: '代码/产品需求精炼',
+    content: '请用通俗直白的中文拆解这个需求：核心目标、实现步骤、潜在风险和最小可行版本建议。'
+  }
+];
+
+export const ToolboxModal: React.FC<{
+  open: boolean;
+  userDataDir: string;
+  onClose: () => void;
+  onOpenGroupChat: () => void;
+  onOpenOffice: () => void;
+  onTestAll: () => void;
+  onExportBackup: () => void;
+  onImportBackup: () => void;
+  onCreateDesktopShortcut?: () => void;
+  onSleepOthers?: () => void;
+  onNotify: (msg: string) => void;
+}> = ({
+  open,
+  userDataDir,
+  onClose,
+  onOpenGroupChat,
+  onOpenOffice,
+  onTestAll,
+  onExportBackup,
+  onImportBackup,
+  onCreateDesktopShortcut,
+  onSleepOthers,
+  onNotify
+}) => {
+  const [jsonInput, setJsonInput] = useState('');
+  const [jsonMsg, setJsonMsg] = useState('');
+
+  if (!open) return null;
+
+  const formatJson = () => {
+    try {
+      const parsed = JSON.parse(jsonInput);
+      setJsonInput(JSON.stringify(parsed, null, 2));
+      setJsonMsg('JSON 格式校验通过，已自动美化');
+    } catch (e: any) {
+      setJsonMsg(`JSON 格式错误：${e?.message || '请检查语法'}`);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" style={{ width: 760, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Sparkles size={16} color="var(--accent)" />
+            千机阁 · 效率工具箱
+          </span>
+          <button className="mini-icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* 快捷系统动作 */}
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 12.5, marginBottom: 8 }}>快捷系统操作</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              <button className="btn" onClick={() => { onClose(); onOpenGroupChat(); }}>
+                <Users size={13} color="var(--accent)" /> 多号群聊同步发
+              </button>
+              <button className="btn" onClick={() => { onClose(); onOpenOffice(); }}>
+                <Monitor size={13} color="#4f46e5" /> 打开 2D 办公室
+              </button>
+              <button className="btn" onClick={() => { onClose(); onTestAll(); }}>
+                <Wifi size={13} color="var(--success)" /> 全员环境 IP 体检
+              </button>
+              <button className="btn" onClick={() => { onClose(); onExportBackup(); }}>
+                导出完整数据备份
+              </button>
+              <button className="btn" onClick={() => { onClose(); onImportBackup(); }}>
+                从备份文件恢复
+              </button>
+              <button className="btn" onClick={() => window.aihub?.openPath(userDataDir)}>
+                <FolderOpen size={13} /> 打开本地数据目录
+              </button>
+              {onCreateDesktopShortcut && (
+                <button className="btn btn-primary" onClick={() => { onCreateDesktopShortcut(); }}>
+                  <Monitor size={13} /> 创建桌面快捷图标
+                </button>
+              )}
+              {onSleepOthers && (
+                <button className="btn" onClick={() => { onClose(); onSleepOthers(); }}>
+                  <CheckCircle2 size={13} color="var(--success)" /> 一键省内存（休眠闲窗）
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 高频提示词模板一键复制 */}
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 12.5, marginBottom: 8 }}>高频提示词模板（点一下立即复制）</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              {PROMPT_TEMPLATES.map((tpl) => (
+                <div
+                  key={tpl.title}
+                  className="card"
+                  style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 5, cursor: 'pointer' }}
+                  onClick={() => {
+                    window.aihub?.copyText(tpl.content);
+                    onNotify(`已复制模板「${tpl.title}」到剪贴板`);
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 700, fontSize: 12 }}>
+                    <span>{tpl.title}</span>
+                    <Copy size={12} color="var(--accent)" />
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{tpl.content}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* JSON 美化与校验小工具 */}
+          <div className="card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 800, fontSize: 12.5 }}>JSON 校验与美化工具（处理 Cookie / 配置文件常用）</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className="btn btn-primary btn-sm" onClick={formatJson} disabled={!jsonInput.trim()}>
+                  校验并美化
+                </button>
+                <button
+                  className="btn btn-sm"
+                  disabled={!jsonInput.trim()}
+                  onClick={() => {
+                    window.aihub?.copyText(jsonInput);
+                    onNotify('已复制 JSON 内容');
+                  }}
+                >
+                  <Copy size={11} /> 复制
+                </button>
+              </div>
+            </div>
+            <textarea
+              className="textarea"
+              rows={4}
+              style={{ fontFamily: 'monospace', fontSize: 11.5 }}
+              value={jsonInput}
+              onChange={(e) => setJsonInput(e.target.value)}
+              placeholder='粘贴任意 JSON 或 Cookie 数据，例如 [{"name":"token","value":"..."}]'
+            />
+            {jsonMsg && <div style={{ fontSize: 11.5, color: jsonMsg.includes('错误') ? 'var(--danger)' : 'var(--success)' }}>{jsonMsg}</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

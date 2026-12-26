@@ -1,0 +1,25 @@
+# 依赖与构建产物
+node_modules/
+dist/
+release/
+*.zip
+*.dmg
+*.exe
+*.AppImage
+
+# 内置 sing-box 体积较大的二进制文件（请通过 npm run setup:singbox 自动拉取）
+bin/sing-box
+bin/sing-box.exe
+bin/sing-box-darwin-arm64
+bin/sing-box-darwin-amd64
+bin/*.json
+bin/*.log
+
+# 本地隐私与运行日志
+*.log
+.DS_Store
+Thumbs.db
+aihub-studio-state.json
+mcp-token.txt
+.env
+.env.local
