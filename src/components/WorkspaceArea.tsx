@@ -35,6 +35,7 @@ export interface QuotaDetectedInfo {
   email?: string;
   avatarUrl?: string;
   avatarRect?: { x: number; y: number; width: number; height: number };
+  profileName?: string;
 }
 
 export interface WebviewHandle {
@@ -256,13 +257,22 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
     if (detailParts.length > 0) resetAt = detailParts.join(' · ');
   }
 
-  // 自动抓取当前已登录账号设置的真实个人头像（通吃 <img> / <canvas> / <video> / CSS背景图，优先精准锁定 Muse 右侧栏大圆头像）
+  // 自动抓取当前已登录账号设置的真实个人头像与设定名称（通吃 <img> / <canvas> / <video> / CSS背景图，优先精准锁定 Muse 右侧栏大圆头像及正下方名称）
   let avatarUrl = undefined;
   let avatarRect = undefined;
+  let profileName = undefined;
   if (loggedIn) {
     try {
       const vw = window.innerWidth || 1200;
       const vh = window.innerHeight || 800;
+      const INVALID_NAMES = /^(已连接|空闲中|在线|离线|连接中|编辑|设置|通用|登录|注册|首页|发现|消息|搜索|聊天|主聊天|频道|全部|升级|帮助|更多|返回|关闭|取消|确定|connected|idle|online|offline|busy|thinking|edit|settings|general|login|sign in|home|chat|search|upgrade|more|profile|account)$/i;
+      const cleanName = (s) => {
+        const t = (s || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length < 1 || t.length > 26) return '';
+        if (INVALID_NAMES.test(t)) return '';
+        if (/^https?:\/\//i.test(t) || /^\d+$/.test(t) || /ms$|%$|词元|预定任务/.test(t)) return '';
+        return t;
+      };
 
       const isCircularNode = (el) => {
         let cur = el;
@@ -349,11 +359,59 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
         if (!avatarUrl && best.src && (best.src.startsWith('http://') || best.src.startsWith('https://'))) {
           avatarUrl = best.src;
         }
+
+        // 顺着已精准锁定的头像坐标，提取紧挨着头像下方或右侧的账户设定名称（完美适配 Muse 右侧资料栏及主流平台）
+        const avCx = best.rect.left + best.rect.width / 2;
+        const avCy = best.rect.top + best.rect.height / 2;
+        const textCandidates = [];
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let tNode;
+        let scanned = 0;
+        while ((tNode = walker.nextNode()) && scanned < 900) {
+          scanned++;
+          const txt = cleanName(tNode.nodeValue);
+          if (!txt) continue;
+          const parent = tNode.parentElement;
+          if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT'].includes(parent.tagName)) continue;
+          const r = parent.getBoundingClientRect();
+          if (r.width < 6 || r.height < 10 || r.height > 48) continue;
+          const tCx = r.left + r.width / 2;
+          const tCy = r.top + r.height / 2;
+          // 情形 A：位于大头像正下方 0~76px（Muse 右侧资料栏头像正下方的名称）
+          const belowDistY = r.top - best.rect.bottom;
+          const horizAlign = Math.abs(tCx - avCx);
+          if (best.rect.width >= 52 && belowDistY >= -8 && belowDistY <= 76 && horizAlign <= 110) {
+            const fs = parseFloat(getComputedStyle(parent).fontSize) || 14;
+            textCandidates.push({ txt, score: 120 - belowDistY + fs * 2 });
+            continue;
+          }
+          // 情形 B：位于侧边/顶栏小头像右侧紧邻处（如 ChatGPT / DeepSeek / 抖音 / B站 头像旁的昵称）
+          const rightDistX = r.left - best.rect.right;
+          const vertAlign = Math.abs(tCy - avCy);
+          if (best.rect.width < 64 && rightDistX >= -4 && rightDistX <= 120 && vertAlign <= 24) {
+            textCandidates.push({ txt, score: 85 - rightDistX * 0.5 });
+          }
+        }
+        textCandidates.sort((a, b) => b.score - a.score);
+        if (textCandidates[0]) {
+          profileName = textCandidates[0].txt;
+        }
+      }
+
+      // 通用兜底：谷歌邮箱 / Google 账号按钮的 aria-label（例如 "Google 账号：张三 (xxx@gmail.com)"）
+      if (!profileName) {
+        const gBtn = document.querySelector('a[aria-label*="Google"][aria-label*="@"], button[aria-label*="Google"][aria-label*="@"]');
+        const al = gBtn?.getAttribute('aria-label') || '';
+        const gm = al.match(/(?:Google\s*(?:账号|Account)[:：\s]+)([^(\n]+)/i);
+        if (gm) {
+          const nm = cleanName(gm[1]);
+          if (nm) profileName = nm;
+        }
       }
     } catch {}
   }
 
-  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl, avatarRect };
+  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl, avatarRect, profileName };
 })();`;
 
 interface SingleWindowProps {
@@ -445,6 +503,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     let usagePollTimer: any = null;
     let lastQuotaSig = '';
     let hasCapturedAvatar = Boolean(account.avatarUrl);
+    let hasCapturedName = false;
 
     const resolveAvatarData = async (info: QuotaDetectedInfo): Promise<QuotaDetectedInfo> => {
       if (!info) return info;
@@ -473,9 +532,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     const emitQuotaIfChanged = async (rawInfo: QuotaDetectedInfo | null | undefined) => {
       if (!rawInfo) return;
       const info = await resolveAvatarData(rawInfo);
-      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 48) : ''}`;
+      if (info.profileName) hasCapturedName = true;
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.profileName ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 48) : ''}`;
       if (sig === lastQuotaSig) return;
-      if (info.hasUsagePanel || info.loggedIn || info.avatarUrl) {
+      if (info.hasUsagePanel || info.loggedIn || info.avatarUrl || info.profileName) {
         lastQuotaSig = sig;
         onQuotaDetected?.(info);
       }
@@ -576,10 +636,14 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       try {
         const curUrl = (wv.getURL?.() || '').toLowerCase();
         if (!curUrl || curUrl === 'about:blank') return;
-        if (account.category !== 'ai' && hasCapturedAvatar) return;
+        if (account.category !== 'ai' && hasCapturedAvatar && hasCapturedName) return;
         wv.executeJavaScript(READ_QUOTA_SCRIPT)
           .then((info: QuotaDetectedInfo) => {
-            if (info?.hasUsagePanel || (!hasCapturedAvatar && (info?.avatarUrl || info?.avatarRect))) {
+            if (
+              info?.hasUsagePanel ||
+              (!hasCapturedAvatar && (info?.avatarUrl || info?.avatarRect)) ||
+              (!hasCapturedName && info?.profileName)
+            ) {
               emitQuotaIfChanged(info);
             }
           })

@@ -610,15 +610,23 @@ export default function App() {
     notify(`防撞车按行拆单完成：共派发 ${pairCount} 条独立指令`);
   };
 
-  // 收到页面自动扫描捕获的真实登录态、账号个人头像与官方额度状态时实时更新
+  // 收到页面自动扫描捕获的真实登录态、账号个人头像、设定名称与官方额度状态时实时更新
   const handleQuotaDetected = useCallback((accountId: string, info: QuotaDetectedInfo) => {
     const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     setState((prev) => ({
       ...prev,
       accounts: prev.accounts.map((a) => {
         if (a.id !== accountId) return a;
+        let nextName = a.name;
+        if (info.profileName) {
+          const clean = info.profileName.trim();
+          if (clean) {
+            nextName = a.isMaster ? (clean.includes('主控') ? clean : `${clean} (主控)`) : clean;
+          }
+        }
         return {
           ...a,
+          name: nextName,
           avatarUrl: info.avatarUrl || a.avatarUrl,
           quotaPercent: info.percent !== undefined ? info.percent : a.quotaPercent,
           quotaRemaining: info.remaining || (info.loggedIn ? (a.quotaRemaining && a.quotaRemaining !== '未登录' ? a.quotaRemaining : '已登录') : '未登录'),
@@ -821,13 +829,21 @@ export default function App() {
         updates.set(id, { quotaRemaining: '未登录', quotaSyncedAt: nowStr });
       } else {
         synced++;
+        const nextName = info.profileName?.trim()
+          ? existing?.isMaster
+            ? info.profileName.includes('主控')
+              ? info.profileName.trim()
+              : `${info.profileName.trim()} (主控)`
+            : info.profileName.trim()
+          : existing?.name;
         if (info.hasUsagePanel && (info.percent !== undefined || info.remaining)) {
           exactNumCount++;
           const parts: string[] = [];
           if (info.percent !== undefined) parts.push(`可用 ${info.percent}%`);
           if (info.remaining) parts.push(`剩余 ${info.remaining}`);
-          sampleSummary = `${existing?.name || '账号'}（${parts.join(' · ')}）`;
+          sampleSummary = `${nextName || '账号'}（${parts.join(' · ')}）`;
           updates.set(id, {
+            ...(nextName ? { name: nextName } : {}),
             avatarUrl: info.avatarUrl || existing?.avatarUrl,
             quotaPercent: info.percent,
             quotaRemaining: info.remaining || '已登录',
@@ -837,6 +853,7 @@ export default function App() {
         } else {
           // 未打开官方「使用情况」面板时，保留上次精准同步过的真实数值，绝不误覆盖
           updates.set(id, {
+            ...(nextName ? { name: nextName } : {}),
             avatarUrl: info.avatarUrl || existing?.avatarUrl,
             quotaRemaining:
               existing?.quotaRemaining && existing.quotaRemaining !== '未登录'
