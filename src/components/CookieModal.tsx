@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Cookie, Copy, RefreshCw, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { Check, Cookie, Copy, RefreshCw, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { AccountItem } from '../types';
 
 interface Props {
@@ -11,7 +11,10 @@ interface Props {
   onNotify: (msg: string) => void;
 }
 
-// 智能解析多种 Cookie 格式：1) JSON 数组（Cookie-Editor 等插件导出）2) 浏览器 F12 请求头 cookie: a=1; b=2 或 Copy as cURL
+// 智能解析全格式 Cookie：
+// 1) JSON 数组（Cookie-Editor 等导出）
+// 2) 浏览器 F12 的 Copy as cURL (bash / cmd / PowerShell)
+// 3) Request Headers 中的 cookie: a=1; b=2 整行或纯键值对
 function parseSmartCookies(rawText: string, account: AccountItem): any[] {
   const trimmed = rawText.trim();
   if (!trimmed) return [];
@@ -22,16 +25,30 @@ function parseSmartCookies(rawText: string, account: AccountItem): any[] {
     if (Array.isArray(parsed)) return parsed;
   }
 
-  // 2. 支持直接粘贴浏览器 F12 的 Copy as cURL 或 Request Headers 中的 cookie 行
-  let headerLine = trimmed;
-  const curlMatch = trimmed.match(/(?:-H|--header)\s+['"]cookie:\s*([^'"]+)['"]/i) || trimmed.match(/-b\s+['"]([^'"]+)['"]/i);
+  // 2. 兼容 Windows Copy as cURL (cmd) 的 ^ 转义与多行续行符
+  const unescaped = trimmed
+    .replace(/\^\r?\n/g, ' ')
+    .replace(/\\\r?\n/g, ' ')
+    .replace(/\^"/g, '"')
+    .replace(/\^%/g, '%')
+    .replace(/\^&/g, '&')
+    .replace(/\^\^/g, '^');
+
+  let headerLine = unescaped;
+  const curlMatch =
+    unescaped.match(/(?:-H|--header)\s+\$?['"]cookie:\s*([^'"]+)['"]/i) ||
+    unescaped.match(/(?:-b|--cookie)\s+\$?['"]([^'"]+)['"]/i) ||
+    unescaped.match(/["']cookie["']\s*=\s*["']([^"']+)["']/i);
   if (curlMatch) {
     headerLine = curlMatch[1];
+  } else if (/^curl\s+/i.test(unescaped)) {
+    // 是 cURL 命令但里面没有 cookie 字段，直接返回空避免误把 URL 当成 cookie
+    return [];
   } else {
     headerLine = headerLine.replace(/^cookie:\s*/i, '').trim();
   }
 
-  // 推导目标主域与共享根域（例如谷歌邮箱 -> mail.google.com 与 .google.com）
+  // 推导目标主域与共享根域（例如谷歌邮箱/Gemini -> .google.com）
   let host = 'mail.google.com';
   let rootDomain = '.google.com';
   try {
@@ -49,7 +66,7 @@ function parseSmartCookies(rawText: string, account: AccountItem): any[] {
     if (eq <= 0) continue;
     const name = pair.slice(0, eq).trim();
     const value = pair.slice(eq + 1).trim();
-    if (!name || /[\r\n\s]/.test(name)) continue;
+    if (!name || /[\r\n\s]/.test(name) || name.length > 120) continue;
     const isHost = name.startsWith('__Host-');
     const isSecure = name.startsWith('__Secure-') || isHost || true;
     list.push({
@@ -77,6 +94,7 @@ export const CookieModal: React.FC<Props> = ({
   const [cookiesText, setCookiesText] = useState('');
   const [cookieCount, setCookieCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [clipDetected, setClipDetected] = useState<{ raw: string; count: number; sourceLabel: string } | null>(null);
 
   useEffect(() => {
     if (initialAccountId) setAccountId(initialAccountId);
@@ -97,29 +115,64 @@ export const CookieModal: React.FC<Props> = ({
     }
   };
 
+  // 打开弹窗时自动检测剪贴板：只要用户刚在浏览器按 F12 复制了 cURL / Cookie，无需手动粘贴，点一下确认即可直接填入并导入！
+  const scanClipboardForCookies = async () => {
+    if (!activeAccount || !window.aihub?.readClipboardText) return;
+    try {
+      const res = await window.aihub.readClipboardText();
+      const raw = (res?.text || '').trim();
+      if (!raw || raw.length < 16) {
+        setClipDetected(null);
+        return;
+      }
+      const looksLikeCurl = /^curl\s+/i.test(raw) || /Invoke-WebRequest/i.test(raw);
+      const looksLikeCookieHeader = /^cookie:\s*/i.test(raw) || (raw.includes('=') && raw.includes(';') && !raw.includes('\n'));
+      const looksLikeJson = raw.startsWith('[') && raw.includes('"name"') && raw.includes('"value"');
+      if (!looksLikeCurl && !looksLikeCookieHeader && !looksLikeJson) {
+        setClipDetected(null);
+        return;
+      }
+      const parsed = parseSmartCookies(raw, activeAccount);
+      if (parsed.length >= 2) {
+        setClipDetected({
+          raw,
+          count: parsed.length,
+          sourceLabel: looksLikeCurl ? 'F12 复制的 cURL 登录态' : looksLikeJson ? 'JSON Cookie 列表' : 'F12 Cookie 请求头'
+        });
+      } else {
+        setClipDetected(null);
+      }
+    } catch {
+      setClipDetected(null);
+    }
+  };
+
   useEffect(() => {
     if (open && activeAccount) {
       loadCookies();
+      scanClipboardForCookies();
+    } else {
+      setClipDetected(null);
     }
   }, [open, activeAccount?.id]);
 
   if (!open) return null;
 
-  const handleImport = async () => {
+  const importRawText = async (rawSource: string) => {
     if (!activeAccount || !window.aihub) return;
     try {
-      const parsed = parseSmartCookies(cookiesText, activeAccount);
+      const parsed = parseSmartCookies(rawSource, activeAccount);
       if (parsed.length === 0) {
-        onNotify('未识别到有效 Cookie，请粘贴 JSON 数组或浏览器 F12 的 cookie 请求头');
+        onNotify('未识别到有效 Cookie，请粘贴 JSON 数组或浏览器 F12 的 Copy as cURL / cookie 请求头');
         return;
       }
       const res = await window.aihub.setCookies({ partition: activeAccount.partition, cookies: parsed });
-      onNotify(`已成功融入 ${res.success} 条 Cookie 到「${activeAccount.name}」，正在自动刷新本窗口！`);
+      onNotify(`已成功融入 ${res.success} 条 Cookie 到「${activeAccount.name}」，正在自动刷新生效！`);
       await loadCookies();
       onAfterImport?.(activeAccount);
       onClose();
     } catch {
-      onNotify('格式解析失败，请直接粘贴 JSON 数组或浏览器 F12 复制的 cookie 行');
+      onNotify('格式解析失败，请直接粘贴 JSON 数组或浏览器 F12 复制的 cURL / cookie 行');
     }
   };
 
@@ -143,7 +196,7 @@ export const CookieModal: React.FC<Props> = ({
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cookie size={16} color="var(--accent)" />
-            <span>独立隔离环境 Cookie 管理器 · 一键融入千机阁</span>
+            <span>独立隔离环境 Cookie 管理器 · 智能识别一键融入</span>
           </div>
           <button className="mini-icon-btn" onClick={onClose}>
             <X size={16} />
@@ -151,6 +204,47 @@ export const CookieModal: React.FC<Props> = ({
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* 剪贴板自动识别结果：用户 F12 复制完切回千机阁，无需手动粘贴，点一下确认直接填入并导入！ */}
+          {clipDetected && (
+            <div
+              style={{
+                padding: '10px 13px',
+                borderRadius: 10,
+                background: 'var(--success-soft)',
+                border: '1.5px solid var(--success)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap'
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--success)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Sparkles size={15} />
+                <span>
+                  已自动抓取你刚复制的 <strong>{clipDetected.sourceLabel}</strong>（解析出 {clipDetected.count} 条登录凭证）
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setCookiesText(clipDetected.raw);
+                    onNotify('已自动填入下方编辑框，确认无误点右下角导入即可');
+                  }}
+                >
+                  先填入预览
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => importRawText(clipDetected.raw)}
+                >
+                  <Check size={13} /> 一键确认导入并切回内嵌
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* 零插件一键融入指南 */}
           <div
             style={{
@@ -165,12 +259,12 @@ export const CookieModal: React.FC<Props> = ({
           >
             <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 5, marginBottom: 2 }}>
               <Sparkles size={13} color="var(--accent)" />
-              把刚登录好的独立正版 Chrome 窗口（如 Gmail / Gemini）10 秒融入千机阁内嵌窗：
+              把已登录的 AI（如 Gemini）3 秒融入千机阁原生内嵌窗（解锁全自动群聊）：
             </div>
             <div>
-              ① 在已登录好的 Chrome 窗口按 <strong>F12</strong> → 点顶部 <strong>Network（网络）</strong> → 按 F5 刷新 → 点第一条请求，右键 <strong>Copy → Copy as cURL</strong>（或直接复制 Request Headers 里的 <code>cookie: ...</code> 整行）；
+              ① 在已登录的浏览器按 <strong>F12</strong> → 点顶部 <strong>Network（网络）</strong> → 按 F5 刷新 → 点筛选栏 <strong>Doc</strong> → 右键第一条请求选 <strong>Copy → Copy as cURL (bash / cmd)</strong>；
               <br />
-              ② 全选下方输入框粘贴，点右下角 <strong>「一键导入并融入本窗口」</strong>，即可关掉外面的 Chrome，直接在千机阁里永久登录使用！
+              ② 切回千机阁打开本弹窗：上方会自动弹出绿色识别条，<strong>只需点一下「一键确认导入并切回内嵌」</strong>，即自动填入并关闭 Chrome 融合窗切回原生内嵌对话框！
             </div>
           </div>
 
@@ -187,6 +281,9 @@ export const CookieModal: React.FC<Props> = ({
                 </option>
               ))}
             </select>
+            <button className="btn btn-sm" onClick={scanClipboardForCookies} title="重新扫描剪贴板里的 F12 cURL / Cookie">
+              <Sparkles size={12} color="var(--accent)" /> 识别剪贴板
+            </button>
             <button className="btn btn-sm" onClick={loadCookies} disabled={loading}>
               <RefreshCw size={12} /> 读取 ({cookieCount})
             </button>
@@ -203,28 +300,28 @@ export const CookieModal: React.FC<Props> = ({
 
           <textarea
             className="textarea"
-            rows={12}
-            style={{ fontFamily: 'monospace', fontSize: 11.5 }}
+            rows={11}
+            style={{ fontFamily: 'Consolas, monospace', fontSize: 11.5 }}
             value={cookiesText}
             onChange={(e) => setCookiesText(e.target.value)}
-            placeholder="支持直接粘贴：1) 浏览器 F12 复制的 Copy as cURL  2) Request Headers 里的 cookie: SID=... 整行  3) Cookie-Editor 导出的 JSON 数组..."
+            placeholder="可直接粘贴浏览器 F12 的 Copy as cURL (bash / cmd / PowerShell)、cookie 请求头或 JSON 数组..."
           />
         </div>
 
         <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-danger btn-sm" onClick={handleClear}>
               <Trash2 size={12} /> 清空 Cookie
             </button>
             <button className="btn btn-danger btn-sm" onClick={handleClearAllStorage}>
-              彻底重置环境缓存
+              <Trash2 size={12} /> 重置整号缓存
             </button>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn" onClick={onClose}>
               关闭
             </button>
-            <button className="btn btn-primary" onClick={handleImport}>
+            <button className="btn btn-primary" onClick={() => importRawText(cookiesText)}>
               <Upload size={13} /> 一键导入并融入本窗口
             </button>
           </div>

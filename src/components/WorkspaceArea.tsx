@@ -24,9 +24,10 @@ import {
   X,
   Zap
 } from 'lucide-react';
-import { AccountItem, LayoutMode } from '../types';
+import { AccountApiConfig, AccountItem, LayoutMode, ProtocolMessage } from '../types';
 import { PLATFORM_PRESETS } from '../data/presets';
 import { PlatformIcon } from './PlatformIcon';
+import { ProtocolChatPane } from './ProtocolChatPane';
 import { QianJiLogo } from './QianJiLogo';
 
 export interface QuotaDetectedInfo {
@@ -39,6 +40,8 @@ export interface QuotaDetectedInfo {
   avatarUrl?: string;
   avatarRect?: { x: number; y: number; width: number; height: number };
   profileName?: string;
+  unreadCount?: number;
+  unreadPreview?: string;
 }
 
 export interface WebviewHandle {
@@ -93,6 +96,9 @@ interface Props {
   onOpenCookie: (id: string) => void;
   onConfigureAccountProxy?: (acc: AccountItem) => void;
   onGoProxySettings: () => void;
+  onChangeAccountConnMode?: (id: string, mode: 'web' | 'protocol') => void;
+  onUpdateAccountApiConfig?: (id: string, config: AccountApiConfig) => void;
+  onUpdateProtocolMessages?: (id: string, messages: ProtocolMessage[]) => void;
   onRegisterHandle: (accountId: string, handle: WebviewHandle | null) => void;
 }
 
@@ -751,7 +757,105 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
     } catch {}
   }
 
-  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl, avatarRect, profileName };
+  // 实时抓取未读私信 / 聊天消息数量与最新弹出的消息预览（适配抖音/小红书/B站/X/TikTok/今日头条及主流聊天页）
+  let unreadCount = 0;
+  let unreadPreview = '';
+  if (loggedIn) {
+    try {
+      const parseBadgeNum = (raw) => {
+        const s = (raw || '').trim();
+        if (!s) return 0;
+        const m = s.match(/^(\d{1,3})\+?$/);
+        if (!m) return 0;
+        const n = parseInt(m[1], 10);
+        return !Number.isNaN(n) && n > 0 && n <= 999 ? n : 0;
+      };
+
+      // 1. 网页标题前缀未读数，如 "(2) 抖音"、"【3条新消息】"
+      const titleM = (document.title || '').match(/^[\(（\[]\s*(\d{1,3})\+?\s*[\)）\]]|(\d{1,3})\s*条(?:新|未读)消息/);
+      if (titleM) {
+        const tn = parseInt(titleM[1] || titleM[2] || '0', 10);
+        if (tn > unreadCount && tn <= 999) unreadCount = tn;
+      }
+
+      // 2. X / Twitter 私信与通知 aria-label
+      if (host.includes('x.com') || host.includes('twitter.com')) {
+        const els = document.querySelectorAll('[data-testid="AppTabBar_DirectMessage_Link"], [data-testid="AppTabBar_Notifications_Link"]');
+        for (const el of els) {
+          const al = el.getAttribute('aria-label') || '';
+          const m = al.match(/(\d{1,3})\s*(?:unread|条未读)/i);
+          if (m) unreadCount += parseInt(m[1], 10);
+        }
+      }
+
+      // 3. 抖音 / 小红书 / B站 / TikTok / 头条等顶栏与侧栏「消息 / 私信 / 通知」红色数字角标精准抓取
+      const navNodes = Array.from(document.querySelectorAll('header a, header button, header div, nav a, nav button, [class*="header"] div, [class*="side"] a, [class*="side"] div, [data-e2e*="message"], [data-e2e*="inbox"]'));
+      let maxNavMsgBadge = 0;
+      let checked = 0;
+      for (const el of navNodes) {
+        if (checked > 500) break;
+        const r = el.getBoundingClientRect();
+        if (r.width < 18 || r.height < 16 || r.width > 220 || r.height > 90) continue;
+        const inTopHeader = r.top >= 0 && r.top < 105 && r.left > vw * 0.55;
+        const inLeftNav = r.left >= 0 && r.left < 240 && r.top >= 0 && r.top < vh;
+        if (!inTopHeader && !inLeftNav) continue;
+        checked++;
+
+        const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 26) continue;
+        if (!/(消息|私信|通知|聊天|Inbox|Messages|Chat)/i.test(txt)) continue;
+
+        // 提取紧贴在「消息 / 私信 / 通知」图标上的独立数字角标
+        const subs = el.querySelectorAll('span, sup, em, i, div');
+        for (const sub of subs) {
+          if (sub.children.length > 0) continue;
+          const n = parseBadgeNum(sub.textContent);
+          if (n > 0) {
+            const sr = sub.getBoundingClientRect();
+            if (sr.width >= 8 && sr.width <= 46 && sr.height >= 10 && sr.height <= 32) {
+              if (n > maxNavMsgBadge) maxNavMsgBadge = n;
+            }
+          }
+        }
+        // 也支持像 "消息 2" 这种合并文本
+        const inlineM = txt.match(/(?:消息|私信|通知|Messages|Inbox)\s*(\d{1,3})\+?$|^(\d{1,3})\+?\s*(?:消息|私信|通知)/i);
+        if (inlineM) {
+          const n = parseInt(inlineM[1] || inlineM[2] || '0', 10);
+          if (n > maxNavMsgBadge && n <= 999) maxNavMsgBadge = n;
+        }
+      }
+      if (maxNavMsgBadge > unreadCount) unreadCount = maxNavMsgBadge;
+
+      // 4. 抖音右上角实时弹出的新私信通知卡片（含「回复」按钮），顺带抓取发信人与聊天内容摘要！
+      if (host.includes('douyin.com')) {
+        const popBtns = Array.from(document.querySelectorAll('button, div, span')).filter((b) => {
+          const t = (b.textContent || '').trim();
+          if (t !== '回复') return false;
+          const r = b.getBoundingClientRect();
+          return r.top > 40 && r.top < 260 && r.left > vw * 0.65 && r.width >= 24 && r.width <= 90;
+        });
+        if (popBtns[0]) {
+          let card = popBtns[0].parentElement;
+          for (let d = 0; d < 4 && card; d++) {
+            const cr = card.getBoundingClientRect();
+            if (cr.width >= 180 && cr.width <= 460 && cr.height >= 44 && cr.height <= 160) break;
+            card = card.parentElement;
+          }
+          if (card) {
+            const lines = (card.innerText || '')
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l && l !== '回复' && l !== '×' && l.length <= 42);
+            if (lines.length >= 2) unreadPreview = (lines[0] + ': ' + lines[1]).slice(0, 40);
+            else if (lines.length === 1) unreadPreview = lines[0].slice(0, 40);
+            if (unreadCount === 0 && unreadPreview) unreadCount = 1;
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl, avatarRect, profileName, unreadCount, unreadPreview };
 })();`;
 
 interface SingleWindowProps {
@@ -777,6 +881,9 @@ interface SingleWindowProps {
   onOpenCookie: () => void;
   onConfigureProxy?: () => void;
   onGoProxySettings: () => void;
+  onChangeConnMode?: (mode: 'web' | 'protocol') => void;
+  onUpdateApiConfig?: (config: AccountApiConfig) => void;
+  onUpdateProtocolMessages?: (messages: ProtocolMessage[]) => void;
   onUpdateRect: (next: Partial<CardRect>) => void;
   onRegisterHandle: (accountId: string, handle: WebviewHandle | null) => void;
 }
@@ -804,6 +911,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   onOpenCookie,
   onConfigureProxy,
   onGoProxySettings,
+  onChangeConnMode,
+  onUpdateApiConfig,
+  onUpdateProtocolMessages,
   onUpdateRect,
   onRegisterHandle
 }) => {
@@ -815,11 +925,14 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const autoTriggeredRef = useRef(false);
   const [urlInput, setUrlInput] = useState(account.url);
 
+  // 仅对 AI 账号启用官方 API 协议直连模式（0 内存、不挂载 webview、不拉起 Chrome 融合窗）
+  const isProtocolMode = account.category === 'ai' && account.connMode === 'protocol';
+
   // 谷歌邮箱默认直接走正版 Chrome 融合窗；Gemini 仅在未明确切回内嵌（preferDockedChrome !== false）时默认走融合窗，导入 Cookie 后自动永久走内嵌模式直接全自动进群聊
   const isDirectGooglePlatform =
     account.platform === '谷歌邮箱' || (account.platform === 'Gemini' && account.preferDockedChrome !== false);
   const useChromeEngine =
-    isDockedChrome || (!manualOptOut && (isDirectGooglePlatform || Boolean(account.preferDockedChrome)));
+    !isProtocolMode && (isDockedChrome || (!manualOptOut && (isDirectGooglePlatform || Boolean(account.preferDockedChrome))));
 
   const measureDockBounds = useCallback(() => {
     const el = wrapRef.current;
@@ -865,7 +978,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
   // 自动一次到位融合：谷歌邮箱 / Gemini / 已启用融合模式的账号 / 刚跳转到 accounts.google.com 时（用户输邮箱之前），立刻切换无边框融合，绝不重弹
   useEffect(() => {
-    if (isDockedChrome || hidden || suppressDockedChrome || manualOptOut || autoTriggeredRef.current) return;
+    if (isProtocolMode || isDockedChrome || hidden || suppressDockedChrome || manualOptOut || autoTriggeredRef.current) return;
     const isGoogleAuthPage = /accounts\.google\.com/i.test(urlInput);
     const shouldAutoFuse = isDirectGooglePlatform || Boolean(account.preferDockedChrome) || isGoogleAuthPage;
     if (!shouldAutoFuse) return;
@@ -974,9 +1087,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       if (!rawInfo) return;
       const info = await resolveAvatarData(rawInfo);
       const avatarSig = info.avatarUrl ? `${info.avatarUrl.length}:${info.avatarUrl.slice(-36)}` : '';
-      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.profileName ?? ''}|${avatarSig}`;
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.profileName ?? ''}|${avatarSig}|${info.unreadCount ?? 0}|${info.unreadPreview ?? ''}`;
       if (sig === lastQuotaSig) return;
-      if (info.hasUsagePanel || info.loggedIn || info.avatarUrl || info.profileName) {
+      if (info.hasUsagePanel || info.loggedIn || info.avatarUrl || info.profileName || typeof info.unreadCount === 'number') {
         lastQuotaSig = sig;
         onQuotaDetected?.(info);
       }
@@ -1086,7 +1199,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         if (!curUrl || curUrl === 'about:blank') return;
         wv.executeJavaScript(READ_QUOTA_SCRIPT)
           .then((info: QuotaDetectedInfo) => {
-            if (info?.hasUsagePanel || info?.avatarUrl || info?.avatarRect || info?.profileName) {
+            if (info?.hasUsagePanel || info?.avatarUrl || info?.avatarRect || info?.profileName || typeof info?.unreadCount === 'number') {
               emitQuotaIfChanged(info);
             }
           })
@@ -1345,8 +1458,18 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       </div>
 
       <div className="webview-wrap" ref={wrapRef}>
-        {isLoading && !useChromeEngine && <div className="webview-progress-bar" />}
-        {useChromeEngine && (
+        {isProtocolMode && (
+          <ProtocolChatPane
+            account={account}
+            onUpdateApiConfig={(cfg) => onUpdateApiConfig?.(cfg)}
+            onUpdateMessages={(msgs) => onUpdateProtocolMessages?.(msgs)}
+            onSwitchToWeb={() => onChangeConnMode?.('web')}
+            onNotify={onNotify}
+            onRegisterHandle={onRegisterHandle}
+          />
+        )}
+        {isLoading && !useChromeEngine && !isProtocolMode && <div className="webview-progress-bar" />}
+        {useChromeEngine && !isProtocolMode && (
           <div
             style={{
               position: 'absolute',
@@ -1387,7 +1510,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             </div>
           </div>
         )}
-        {!useChromeEngine && /accounts\.google\.com\/.*(rejected|signin|ServiceLogin)/i.test(urlInput) && (
+        {!useChromeEngine && !isProtocolMode && /accounts\.google\.com\/.*(rejected|signin|ServiceLogin)/i.test(urlInput) && (
           <div
             style={{
               padding: '7px 12px',
@@ -1418,7 +1541,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             </div>
           </div>
         )}
-        {!useChromeEngine && (
+        {!useChromeEngine && !isProtocolMode && (
           <webview
             ref={webviewRef}
             src={account.url}
@@ -1583,11 +1706,13 @@ export const WorkspaceArea: React.FC<Props> = ({
   onOpenCookie,
   onConfigureAccountProxy,
   onGoProxySettings,
+  onChangeAccountConnMode,
+  onUpdateAccountApiConfig,
+  onUpdateProtocolMessages,
   onRegisterHandle
 }) => {
   const [rects, setRects] = useState<Record<string, CardRect>>({});
   const [openDrop, setOpenDrop] = useState<'none' | 'arrange' | 'multi'>('none');
-  const [connMode, setConnMode] = useState<'web' | 'protocol'>('web');
   const [autoChinese, setAutoChinese] = useState(true);
   const topZRef = useRef(10);
 
@@ -1695,42 +1820,44 @@ export const WorkspaceArea: React.FC<Props> = ({
             </span>
           )}
 
-          {/* 协议 / 网页模式胶囊 */}
-          <div style={{ display: 'inline-flex', background: 'var(--bg-panel-2)', border: '1px solid var(--border)', borderRadius: 7, padding: 1 }}>
-            <button
-              onClick={() => setConnMode('protocol')}
-              style={{
-                border: 'none',
-                borderRadius: 5,
-                padding: '2px 6px',
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-                background: connMode === 'protocol' ? 'var(--bg-card)' : 'transparent',
-                color: connMode === 'protocol' ? '#b45309' : 'var(--text-muted)'
-              }}
-              title="休眠号快捷唤醒直连模式"
-            >
-              <Zap size={9} style={{ marginRight: 2 }} />
-              协议
-            </button>
-            <button
-              onClick={() => setConnMode('web')}
-              style={{
-                border: 'none',
-                borderRadius: 5,
-                padding: '2px 6px',
-                fontSize: 10.5,
-                fontWeight: 700,
-                cursor: 'pointer',
-                background: connMode === 'web' ? 'var(--bg-card)' : 'transparent',
-                color: connMode === 'web' ? 'var(--accent)' : 'var(--text-muted)'
-              }}
-              title="独立隔离浏览器网页交互模式"
-            >
-              网页
-            </button>
-          </div>
+          {/* 仅针对 AI 账号开放：⚡ 官方 API 协议直连 / 网页模式 真实切换胶囊 */}
+          {focusedAccount?.category === 'ai' && (
+            <div style={{ display: 'inline-flex', background: 'var(--bg-panel-2)', border: '1px solid var(--border)', borderRadius: 7, padding: 1 }}>
+              <button
+                onClick={() => onChangeAccountConnMode?.(focusedAccount.id, 'protocol')}
+                style={{
+                  border: 'none',
+                  borderRadius: 5,
+                  padding: '2px 7px',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: focusedAccount.connMode === 'protocol' ? 'var(--bg-card)' : 'transparent',
+                  color: focusedAccount.connMode === 'protocol' ? '#b45309' : 'var(--text-muted)'
+                }}
+                title="官方 API 协议直连对话窗（零内存、永不被谷歌拦截、群聊 100% 全自动收发）"
+              >
+                <Zap size={9} style={{ marginRight: 2 }} />
+                协议
+              </button>
+              <button
+                onClick={() => onChangeAccountConnMode?.(focusedAccount.id, 'web')}
+                style={{
+                  border: 'none',
+                  borderRadius: 5,
+                  padding: '2px 7px',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: focusedAccount.connMode !== 'protocol' ? 'var(--bg-card)' : 'transparent',
+                  color: focusedAccount.connMode !== 'protocol' ? 'var(--accent)' : 'var(--text-muted)'
+                }}
+                title="独立隔离浏览器网页交互模式"
+              >
+                网页
+              </button>
+            </div>
+          )}
 
           <button
             className="pill-tag"
@@ -2020,6 +2147,9 @@ export const WorkspaceArea: React.FC<Props> = ({
               onOpenCookie={() => onOpenCookie(acc.id)}
               onConfigureProxy={() => onConfigureAccountProxy?.(acc)}
               onGoProxySettings={onGoProxySettings}
+              onChangeConnMode={(mode) => onChangeAccountConnMode?.(acc.id, mode)}
+              onUpdateApiConfig={(cfg) => onUpdateAccountApiConfig?.(acc.id, cfg)}
+              onUpdateProtocolMessages={(msgs) => onUpdateProtocolMessages?.(acc.id, msgs)}
               onUpdateRect={(next) => {
                 const cur = getRect(acc.id, idx);
                 setRects((prev) => ({ ...prev, [acc.id]: { ...cur, ...next } }));

@@ -265,7 +265,32 @@ export const AccountSidebar: React.FC<Props> = ({
                       fallbackColor={acc.color}
                     />
                   )}
-                  {isOpen && (
+                  {acc.unreadCount && acc.unreadCount > 0 ? (
+                    <span
+                      title={`有 ${acc.unreadCount} 条未读聊天消息`}
+                      style={{
+                        position: 'absolute',
+                        right: -6,
+                        top: -6,
+                        minWidth: 16,
+                        height: 16,
+                        padding: '0 4px',
+                        borderRadius: 999,
+                        background: '#ef4444',
+                        color: '#ffffff',
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        border: '1.5px solid var(--bg-card)',
+                        boxShadow: '0 1px 4px rgba(239,68,68,0.45)',
+                        zIndex: 3
+                      }}
+                    >
+                      {acc.unreadCount > 99 ? '99+' : acc.unreadCount}
+                    </span>
+                  ) : isOpen ? (
                     <span
                       style={{
                         position: 'absolute',
@@ -278,7 +303,7 @@ export const AccountSidebar: React.FC<Props> = ({
                         border: '1.5px solid var(--bg-card)'
                       }}
                     />
-                  )}
+                  ) : null}
                 </div>
                 {acc.latency ? (
                   <span className={`latency-tag ${getLatencyClass(acc.latency)}`}>{acc.latency}ms</span>
@@ -296,7 +321,56 @@ export const AccountSidebar: React.FC<Props> = ({
                   <span className="acc-name" title={acc.name}>
                     {acc.name}
                   </span>
+                  {acc.category === 'ai' && acc.connMode === 'protocol' && (
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        padding: '1px 5px',
+                        borderRadius: 5,
+                        background: 'rgba(245, 158, 11, 0.16)',
+                        color: '#b45309',
+                        flexShrink: 0
+                      }}
+                      title="官方 API 协议直连模式（零内存占用）"
+                    >
+                      ⚡协议
+                    </span>
+                  )}
+                  {acc.unreadCount && acc.unreadCount > 0 && (
+                    <span
+                      style={{
+                        marginLeft: 'auto',
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: '#ef4444',
+                        color: '#fff',
+                        flexShrink: 0
+                      }}
+                      title={acc.unreadPreview || `有 ${acc.unreadCount} 条未读消息`}
+                    >
+                      {acc.unreadCount > 99 ? '99+' : acc.unreadCount}条未读
+                    </span>
+                  )}
                 </div>
+                {acc.unreadPreview && (acc.unreadCount || 0) > 0 && (
+                  <div
+                    title={acc.unreadPreview}
+                    style={{
+                      marginTop: 2,
+                      fontSize: 10.5,
+                      color: '#dc2626',
+                      fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
+                    }}
+                  >
+                    💬 {acc.unreadPreview}
+                  </div>
+                )}
 
                 <div className="acc-meta">
                   <span style={{ color: acc.color, fontWeight: 700 }}>● {acc.platform}</span>

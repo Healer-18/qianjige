@@ -1,12 +1,12 @@
 {
-  "version": "2.0.7",
-  "title": "千机阁 v2.0.7 · 彻底屏蔽私有协议弹窗 + 全平台精准头像昵称 + 宽屏平移与 AI 无感切内嵌",
+  "version": "2.1.0",
+  "title": "千机阁 v2.1.0 · AI 官方协议直连对话窗 + 全平台未读聊天红点提示 + 剪贴板一键确认填入",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.7 综合体验升级（无感覆盖更新，100% 保留登录态与设置）\n\n- **彻底拦截抖音/小红书/B站等私有协议探测弹窗**：硬拦截 `bitbrowser://`、`adspower://`、`douyin://` 等外部协议拉起，永不再弹出 Windows「需要使用新应用以打开此链接 / Microsoft Store」烦人窗口\n- **全平台（15+）真实头像与 ID / 昵称精准直读**：新增抖音（含创作者中心）、B站、小红书、ChatGPT、今日头条同源登录信息直读；未登录账号绝不误抓广告/封面当头像，自动过滤「作品/笔记/精选」等菜单词\n- **宽屏网页左右挪动 & 视野全面升级**：修复子页横向滚动条、支持 `Shift + 鼠标滚轮` 左右平移、子页新增 `←`/`→` 平移与独立缩放、工作台左上角新增一键「收起/展开左侧账号列」（+254px 宽屏视野）\n- **AI 账号导入 Cookie 自动切回内嵌模式**：针对 Gemini 等 AI 账号导入 Cookie 后自动关闭融合窗并永久切回内嵌模式（直接支持全自动群聊与自动翻译）；谷歌邮箱等非 AI 谷歌系继续默认走零延迟正版 Chrome 融合窗",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.7",
+  "notes": "### 千机阁 v2.1.0 重大版本升级（无感覆盖更新，100% 保留登录态与设置）\n\n- **重磅：AI 专属「⚡ 协议」官方 API 直连对话窗**：仅针对 AI 账号开放顶栏 `⚡ 协议 | 网页` 真实切换！支持 Google Gemini（含免费 AI Studio Key、gemini-4-hydrogen/carbon/neon）、DeepSeek、OpenAI、Claude、Grok、Kimi、豆包、通义千问及任意兼容接口；自动复用该账号独立代理、0 浏览器内存占用、永不被谷歌拦截，并在群聊中心/拆单台/协作流中实现休眠号也能 100% 后台全自动派活与一键汇总\n- **全平台未读聊天/私信红点计数 + 实时消息摘要**：自动抓取抖音、小红书、B站、X、TikTok、今日头条等平台顶栏与弹出的未读私信数（如 `2条未读` + `💬 发信人: 聊天内容`），实时在账号卡片和最左侧平台图标上显示醒目红点角标\n- **剪贴板智能识别一键确认填入**：在浏览器按 F12 复制 cURL（完整兼容 bash / Windows cmd / PowerShell）或复制官方 API Key 后，打开千机阁「Cookie」或「⚡ 协议」配置面板自动弹出绿色确认条，无需粘贴、点一下确认直接填入并生效",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.1.0",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Setup-2.0.7.exe",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Mac-2.0.7-arm64.dmg",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Mac-2.0.7-x64.dmg"
+    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.1.0/QianJiGe-Setup-2.1.0.exe",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.1.0/QianJiGe-Mac-2.1.0-arm64.dmg",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.1.0/QianJiGe-Mac-2.1.0-x64.dmg"
   }
 }

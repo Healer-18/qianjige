@@ -27,6 +27,25 @@ export type LayoutMode = 'tile-1' | 'tile-2' | 'tile-3' | 'tile-4' | 'free';
 
 export type AccountCategory = 'ai' | 'social' | 'custom';
 
+export type AiApiProvider = 'gemini' | 'openai' | 'anthropic';
+
+export interface ProtocolMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'error';
+  text: string;
+  time: string;
+  latencyMs?: number;
+  model?: string;
+}
+
+export interface AccountApiConfig {
+  provider: AiApiProvider;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemPrompt?: string;
+}
+
 export interface AccountItem {
   id: string;
   name: string;
@@ -58,6 +77,11 @@ export interface AccountItem {
   quotaResetAt?: string;
   quotaSyncedAt?: string;
   preferDockedChrome?: boolean;
+  connMode?: 'web' | 'protocol';
+  apiConfig?: AccountApiConfig;
+  protocolMessages?: ProtocolMessage[];
+  unreadCount?: number;
+  unreadPreview?: string;
 }
 
 export interface ProxyNode {
@@ -322,7 +346,22 @@ export interface AihubBridge {
   }) => Promise<{ ok: boolean }>;
   hideAllDockedChrome?: () => Promise<{ ok: boolean }>;
   closeDockedChrome?: (params: { accountId: string }) => Promise<{ ok: boolean }>;
+  protocolChat?: (params: {
+    partition?: string;
+    provider: AiApiProvider;
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    systemPrompt?: string;
+    messages: { role: 'user' | 'assistant'; content: string }[];
+  }) => Promise<{
+    ok: boolean;
+    reply?: string;
+    latencyMs?: number;
+    error?: string;
+  }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
+  readClipboardText?: () => Promise<{ ok: boolean; text: string }>;
   fetchSiteMeta: (params: { url: string }) => Promise<{
     ok: boolean;
     url?: string;

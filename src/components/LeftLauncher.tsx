@@ -12,6 +12,7 @@ interface PlatformGroup {
   category: 'ai' | 'social' | 'custom';
   count: number;
   onlineCount: number;
+  unreadTotal: number;
 }
 
 interface Props {
@@ -51,9 +52,13 @@ export const LeftLauncher: React.FC<Props> = ({
   const aiMap = new Map<string, PlatformGroup>();
   let socialCount = 0;
   let socialOnline = 0;
+  let socialUnread = 0;
+  let allUnread = 0;
 
   for (const acc of accounts) {
     const isOnline = openAccountIds.includes(acc.id);
+    const accUnread = acc.unreadCount || 0;
+    allUnread += accUnread;
     // 自媒体平台：若已被用户拉出固定到左栏、当前正在查看该平台、或者该平台账号数 >= 2（多开），则独立显示在最左侧竖栏！
     const shouldElevateSocial =
       acc.platform === '谷歌邮箱' ||
@@ -64,12 +69,14 @@ export const LeftLauncher: React.FC<Props> = ({
     if (acc.category === 'social' && !shouldElevateSocial) {
       socialCount += 1;
       if (isOnline) socialOnline += 1;
+      socialUnread += accUnread;
       continue;
     }
     const existing = aiMap.get(acc.platform);
     if (existing) {
       existing.count += 1;
       if (isOnline) existing.onlineCount += 1;
+      existing.unreadTotal += accUnread;
       if (!existing.iconUrl && acc.iconUrl) existing.iconUrl = acc.iconUrl;
     } else {
       aiMap.set(acc.platform, {
@@ -79,7 +86,8 @@ export const LeftLauncher: React.FC<Props> = ({
         iconUrl: acc.iconUrl,
         category: acc.category,
         count: 1,
-        onlineCount: isOnline ? 1 : 0
+        onlineCount: isOnline ? 1 : 0,
+        unreadTotal: accUnread
       });
     }
   }
@@ -107,6 +115,30 @@ export const LeftLauncher: React.FC<Props> = ({
       >
         <QianJiLogo size={30} />
         <span className="rail-count">{accounts.length}</span>
+        {allUnread > 0 && (
+          <span
+            title={`全部账号共有 ${allUnread} 条未读聊天消息`}
+            style={{
+              position: 'absolute',
+              right: -5,
+              bottom: -4,
+              minWidth: 16,
+              height: 15,
+              padding: '0 4px',
+              borderRadius: 999,
+              background: '#ef4444',
+              color: '#fff',
+              fontSize: 9,
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: '1.5px solid var(--bg-panel)'
+            }}
+          >
+            {allUnread > 99 ? '99+' : allUnread}
+          </span>
+        )}
       </button>
 
       <div className="rail-sep" />
@@ -119,10 +151,34 @@ export const LeftLauncher: React.FC<Props> = ({
             key={g.name}
             className={`rail-item ${active ? 'active' : ''}`}
             onClick={() => onSelectPlatform(g.name)}
-            title={`${g.name}（共 ${g.count} 个隔离号，在线 ${g.onlineCount}）`}
+            title={`${g.name}（共 ${g.count} 个隔离号，在线 ${g.onlineCount}${g.unreadTotal > 0 ? `，未读消息 ${g.unreadTotal} 条` : ''}）`}
           >
             <PlatformIcon platform={g.name} size={28} iconUrl={g.iconUrl} fallbackBadge={g.badge} fallbackColor={g.color} />
             <span className="rail-count">{g.count}</span>
+            {g.unreadTotal > 0 && (
+              <span
+                style={{
+                  position: 'absolute',
+                  right: -5,
+                  bottom: -4,
+                  minWidth: 16,
+                  height: 15,
+                  padding: '0 4px',
+                  borderRadius: 999,
+                  background: '#ef4444',
+                  color: '#fff',
+                  fontSize: 9,
+                  fontWeight: 800,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: '1.5px solid var(--bg-panel)',
+                  boxShadow: '0 1px 4px rgba(239,68,68,0.5)'
+                }}
+              >
+                {g.unreadTotal > 99 ? '99+' : g.unreadTotal}
+              </span>
+            )}
           </button>
         );
       })}
@@ -131,10 +187,33 @@ export const LeftLauncher: React.FC<Props> = ({
       <button
         className={`rail-item ${selectedPlatform === 'SOCIAL_MATRIX' ? 'active' : ''}`}
         onClick={() => onSelectPlatform('SOCIAL_MATRIX')}
-        title={`自媒体社交矩阵（小红书 / B站 / 抖音 / X / YouTube / 头条，共 ${socialCount} 个，在线 ${socialOnline}）`}
+        title={`自媒体社交矩阵（小红书 / B站 / 抖音 / X / YouTube / 头条，共 ${socialCount} 个，在线 ${socialOnline}${socialUnread > 0 ? `，未读消息 ${socialUnread} 条` : ''}）`}
       >
         <PlatformIcon platform="social_matrix" size={28} />
         <span className="rail-count">{socialCount}</span>
+        {socialUnread > 0 && (
+          <span
+            style={{
+              position: 'absolute',
+              right: -5,
+              bottom: -4,
+              minWidth: 16,
+              height: 15,
+              padding: '0 4px',
+              borderRadius: 999,
+              background: '#ef4444',
+              color: '#fff',
+              fontSize: 9,
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              border: '1.5px solid var(--bg-panel)'
+            }}
+          >
+            {socialUnread > 99 ? '99+' : socialUnread}
+          </span>
+        )}
       </button>
 
       <div className="rail-sep" />

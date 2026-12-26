@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AccountApiConfig,
   AccountCategory,
   AccountItem,
   ApprovalItem,
@@ -14,6 +15,7 @@ import {
   NavTab,
   NoteItem,
   PersistedAppState,
+  ProtocolMessage,
   ProxyNode,
   ResolvedColorMode,
   SingBoxMapping,
@@ -621,6 +623,61 @@ export default function App() {
       const acc = state.accounts.find((a) => a.id === accountId);
       if (!acc) return;
 
+      if (acc.category === 'ai' && acc.connMode === 'protocol' && acc.apiConfig?.apiKey && window.aihub?.protocolChat) {
+        const handle = webviewHandlesRef.current.get(accountId);
+        if (handle) {
+          await handle.injectPrompt(prompt, autoSubmit);
+        } else {
+          const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          const userMsg: ProtocolMessage = { id: `pm-u-${Date.now()}-${accountId}`, role: 'user', text: prompt, time: nowStr };
+          const history = (acc.protocolMessages || [])
+            .filter((m) => m.role === 'user' || m.role === 'assistant')
+            .slice(-14)
+            .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.text }));
+          setState((prev) => ({
+            ...prev,
+            accounts: prev.accounts.map((a) =>
+              a.id === accountId ? { ...a, protocolMessages: [...(a.protocolMessages || []), userMsg].slice(-60) } : a
+            )
+          }));
+          const res = await window.aihub.protocolChat({
+            partition: acc.partition,
+            provider: acc.apiConfig.provider,
+            baseUrl: acc.apiConfig.baseUrl,
+            apiKey: acc.apiConfig.apiKey,
+            model: acc.apiConfig.model,
+            systemPrompt: acc.apiConfig.systemPrompt,
+            messages: [...history, { role: 'user', content: prompt }]
+          });
+          const repTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          const replyMsg: ProtocolMessage = res?.ok && res.reply
+            ? { id: `pm-a-${Date.now()}-${accountId}`, role: 'assistant', text: res.reply, time: repTime, latencyMs: res.latencyMs, model: acc.apiConfig.model }
+            : { id: `pm-e-${Date.now()}-${accountId}`, role: 'error', text: res?.error || '协议调用失败', time: repTime };
+          setState((prev) => ({
+            ...prev,
+            dispatchedAccountIds: Array.from(new Set([...prev.dispatchedAccountIds, accountId])),
+            dispatchLogs: [
+              {
+                id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                time: repTime,
+                accountId,
+                accountName: acc.name,
+                prompt,
+                status: (res?.ok ? 'sent' : 'failed') as DispatchLog['status'],
+                detail: res?.ok ? `⚡ 官方协议直连已自动回复（${res.latencyMs || 0}ms）` : (res?.error || '协议直连失败')
+              },
+              ...prev.dispatchLogs
+            ].slice(0, 60),
+            accounts: prev.accounts.map((a) =>
+              a.id === accountId
+                ? { ...a, sentCount: (a.sentCount || 0) + 1, protocolMessages: [...(a.protocolMessages || []), replyMsg].slice(-60) }
+                : a
+            )
+          }));
+        }
+        return;
+      }
+
       const wasOpen = state.openAccountIds.includes(accountId);
       if (!wasOpen) openAccountInWorkspace(accountId);
 
@@ -710,10 +767,15 @@ export default function App() {
           }
         }
         const nextAvatar = info.loggedIn ? (info.avatarUrl || a.avatarUrl) : undefined;
+        const nextUnread = typeof info.unreadCount === 'number' ? info.unreadCount : a.unreadCount;
+        const nextUnreadPreview =
+          nextUnread && nextUnread > 0 ? (info.unreadPreview || a.unreadPreview) : undefined;
         return {
           ...a,
           name: nextName,
           avatarUrl: nextAvatar,
+          unreadCount: nextUnread,
+          unreadPreview: nextUnreadPreview,
           quotaPercent: info.percent !== undefined ? info.percent : a.quotaPercent,
           quotaRemaining: info.remaining || (info.loggedIn ? (a.quotaRemaining && a.quotaRemaining !== '未登录' ? a.quotaRemaining : '已登录') : '未登录'),
           quotaResetAt: info.resetAt || a.quotaResetAt,
@@ -799,9 +861,19 @@ export default function App() {
 
       for (const id of group.memberIds) {
         const acc = state.accounts.find((a) => a.id === id);
+        if (!acc) continue;
+        let reply = '';
         const handle = webviewHandlesRef.current.get(id);
-        if (!acc || !handle) continue;
-        const reply = await handle.readLatestReply();
+        if (handle) {
+          reply = await handle.readLatestReply();
+        } else if (acc.category === 'ai' && acc.connMode === 'protocol' && acc.protocolMessages?.length) {
+          for (let i = acc.protocolMessages.length - 1; i >= 0; i--) {
+            if (acc.protocolMessages[i].role === 'assistant' && acc.protocolMessages[i].text.trim()) {
+              reply = acc.protocolMessages[i].text.slice(0, 2000);
+              break;
+            }
+          }
+        }
         if (reply) {
           fetched.push({
             id: `rep-${Date.now()}-${id}`,
@@ -1662,6 +1734,34 @@ export default function App() {
               }}
               onConfigureAccountProxy={(acc) => setProxyTargetAccount(acc)}
               onGoProxySettings={() => setActiveTab('proxy')}
+              onChangeAccountConnMode={async (id, mode) => {
+                if (mode === 'protocol') {
+                  await window.aihub?.closeDockedChrome?.({ accountId: id });
+                  setDockedChromeIds((prev) => prev.filter((x) => x !== id));
+                }
+                setState((prev) => ({
+                  ...prev,
+                  accounts: prev.accounts.map((a) => (a.id === id ? { ...a, connMode: mode } : a))
+                }));
+                const target = state.accounts.find((a) => a.id === id);
+                notify(
+                  mode === 'protocol'
+                    ? `已为「${target?.name || 'AI'}」开启 ⚡ 官方协议直连模式（零内存、群聊 100% 全自动）`
+                    : `已将「${target?.name || 'AI'}」切回网页浏览模式`
+                );
+              }}
+              onUpdateAccountApiConfig={(id, cfg: AccountApiConfig) => {
+                setState((prev) => ({
+                  ...prev,
+                  accounts: prev.accounts.map((a) => (a.id === id ? { ...a, apiConfig: cfg } : a))
+                }));
+              }}
+              onUpdateProtocolMessages={(id, msgs: ProtocolMessage[]) => {
+                setState((prev) => ({
+                  ...prev,
+                  accounts: prev.accounts.map((a) => (a.id === id ? { ...a, protocolMessages: msgs } : a))
+                }));
+              }}
               onRegisterHandle={registerHandle}
             />
           </div>

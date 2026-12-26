@@ -1218,9 +1218,130 @@ function registerIpcHandlers() {
     return chromeDockManager ? chromeDockManager.closeAccount(accountId) : { ok: true };
   });
 
+  // AI 专属「⚡ 协议」官方 API 直连通道（支持 Gemini / OpenAI / DeepSeek / Claude / Grok / Kimi / 豆包 / 通义千问，自动复用该账号独立代理）
+  ipcMain.handle('ai:protocolChat', async (_e, { partition, provider, baseUrl, apiKey, model, systemPrompt, messages = [] }) => {
+    const start = Date.now();
+    const key = String(apiKey || '').trim();
+    const mdl = String(model || '').trim();
+    const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!key) return { ok: false, error: '请先填写官方 API Key' };
+    if (!mdl) return { ok: false, error: '请先选择或填写模型 ID' };
+    if (!cleanBase) return { ok: false, error: '请先填写 API 接口地址' };
+
+    const ses = partition ? session.fromPartition(partition) : session.defaultSession;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+
+    try {
+      let endpoint = '';
+      let headers = { 'Content-Type': 'application/json' };
+      let payload = {};
+
+      if (provider === 'gemini') {
+        endpoint = `${cleanBase}/models/${encodeURIComponent(mdl)}:generateContent`;
+        headers['x-goog-api-key'] = key;
+        payload = {
+          contents: messages.map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: String(m.content || '') }]
+          })),
+          ...(systemPrompt && systemPrompt.trim()
+            ? { systemInstruction: { parts: [{ text: systemPrompt.trim() }] } }
+            : {})
+        };
+      } else if (provider === 'anthropic') {
+        endpoint = cleanBase.endsWith('/messages') ? cleanBase : `${cleanBase}/messages`;
+        headers['x-api-key'] = key;
+        headers['anthropic-version'] = '2023-06-01';
+        payload = {
+          model: mdl,
+          max_tokens: 4096,
+          ...(systemPrompt && systemPrompt.trim() ? { system: systemPrompt.trim() } : {}),
+          messages: messages.map((m) => ({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: String(m.content || '')
+          }))
+        };
+      } else {
+        endpoint = /\/chat\/completions$/i.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
+        headers['Authorization'] = `Bearer ${key}`;
+        const fullMsgs = [];
+        if (systemPrompt && systemPrompt.trim()) {
+          fullMsgs.push({ role: 'system', content: systemPrompt.trim() });
+        }
+        for (const m of messages) {
+          fullMsgs.push({
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            content: String(m.content || '')
+          });
+        }
+        payload = { model: mdl, messages: fullMsgs };
+      }
+
+      const resp = await ses.fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      const rawText = await resp.text();
+      let data = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {}
+
+      if (!resp.ok) {
+        const apiErr = data?.error?.message || data?.message || rawText.slice(0, 180) || `HTTP ${resp.status}`;
+        if (resp.status === 401 || resp.status === 403) {
+          return { ok: false, error: `API Key 认证失败（${resp.status}）：${apiErr}` };
+        }
+        if (resp.status === 404) {
+          return { ok: false, error: `模型或接口地址不存在（404）：请检查模型 ID「${mdl}」或 Base URL` };
+        }
+        if (resp.status === 429) {
+          return { ok: false, error: `请求频率超限或额度不足（429）：${apiErr}` };
+        }
+        return { ok: false, error: `接口返回错误（HTTP ${resp.status}）：${apiErr}` };
+      }
+
+      let reply = '';
+      if (provider === 'gemini') {
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        reply = parts.map((p) => p?.text || '').join('').trim();
+      } else if (provider === 'anthropic') {
+        const blocks = data?.content || [];
+        reply = blocks.filter((b) => b?.type === 'text').map((b) => b.text || '').join('').trim();
+      } else {
+        const msgObj = data?.choices?.[0]?.message || {};
+        reply = String(msgObj.content || '').trim();
+      }
+
+      if (!reply) {
+        return { ok: false, error: '模型返回了空内容，请检查模型名称或稍后重试' };
+      }
+
+      return { ok: true, reply, latencyMs: Date.now() - start };
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { ok: false, error: '请求超时（90秒），请检查该账号的独立代理或网络连通性' };
+      }
+      return { ok: false, error: `网络连接失败：${err?.message || '请检查该账号代理设置'}` };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   ipcMain.handle('system:copyText', (_e, text) => {
     clipboard.writeText(String(text || ''));
     return { ok: true };
+  });
+
+  ipcMain.handle('system:readClipboardText', () => {
+    try {
+      return { ok: true, text: clipboard.readText() || '' };
+    } catch {
+      return { ok: false, text: '' };
+    }
   });
 
   // 自动拉取任意目标网站的标题与高清官方图标（转为 data URI 持久化保存，永不裂图）
