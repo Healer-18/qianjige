@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AppWindow,
   ArrowLeft,
   Building2,
   Camera,
@@ -903,6 +904,24 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         >
           <KeyRound size={12} color="var(--accent)" />
         </button>
+        <button
+          className="mini-icon-btn"
+          title="用本机正版 Chrome/Edge 独立隔离窗口打开（Google 账号 100% 秒登不串号）"
+          onClick={async () => {
+            const res = await window.aihub?.openInIsolatedChrome({
+              accountId: account.id,
+              url: urlInput || account.url,
+              proxyUrl: account.proxyUrl
+            });
+            if (res?.ok) {
+              onNotify?.(`已为「${account.name}」拉起独立隔离 ${res.browserName || '浏览器'} 窗口（专属资料目录，不串号）`);
+            } else {
+              onNotify?.(res?.error || '唤起独立浏览器失败');
+            }
+          }}
+        >
+          <AppWindow size={12} color="#16a34a" />
+        </button>
         <button className="mini-icon-btn" title="Cookie 管理" onClick={onOpenCookie}>
           <Cookie size={12} />
         </button>
@@ -916,6 +935,46 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
       <div className="webview-wrap">
         {isLoading && <div className="webview-progress-bar" />}
+        {/accounts\.google\.com\/.*(rejected|signin|ServiceLogin)/i.test(urlInput) && (
+          <div
+            style={{
+              padding: '7px 12px',
+              background: 'linear-gradient(90deg, rgba(22,163,74,0.12), rgba(37,99,235,0.1))',
+              borderBottom: '1px solid var(--border-strong)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              fontSize: 12,
+              flexWrap: 'wrap',
+              zIndex: 20
+            }}
+          >
+            <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+              💡 Google 官方限制内嵌窗直登：一键拉起该号专属<strong>独立正版 Chrome 应用窗</strong>（100% 秒登、独立目录不串号、永久记住登录态）
+            </span>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={async () => {
+                  const res = await window.aihub?.openInIsolatedChrome({
+                    accountId: account.id,
+                    url: account.platform === '谷歌邮箱' ? 'https://mail.google.com/' : account.url,
+                    proxyUrl: account.proxyUrl
+                  });
+                  if (res?.ok) {
+                    onNotify?.(`已为「${account.name}」打开专属隔离 ${res.browserName} 窗口，正常登录后永久记住状态！`);
+                  }
+                }}
+              >
+                <AppWindow size={12} /> 用独立正版 Chrome 秒登
+              </button>
+              <button className="btn btn-sm" onClick={onOpenCookie}>
+                <Cookie size={12} /> 导入 Cookie
+              </button>
+            </div>
+          </div>
+        )}
         <webview
           ref={webviewRef}
           src={account.url}

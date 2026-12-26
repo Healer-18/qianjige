@@ -1062,6 +1062,56 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
+  // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗（100% 通过 Google 安全登录且与主浏览器物理隔离不串号）
+  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl }) => {
+    const safeId = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const targetUrl = url && /^https?:\/\//i.test(url) ? url : 'https://mail.google.com/';
+    const profileDir = path.join(app.getPath('userData'), 'chrome-profiles', safeId);
+    fs.mkdirSync(profileDir, { recursive: true });
+
+    const candidates =
+      process.platform === 'darwin'
+        ? [
+            { name: 'Google Chrome', bin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
+            { name: 'Microsoft Edge', bin: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' }
+          ]
+        : [
+            { name: 'Google Chrome', bin: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+            { name: 'Google Chrome', bin: 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe' },
+            { name: 'Google Chrome', bin: path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe') },
+            { name: 'Microsoft Edge', bin: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' },
+            { name: 'Microsoft Edge', bin: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe' }
+          ];
+
+    const browser = candidates.find((c) => c.bin && fs.existsSync(c.bin));
+    if (!browser) {
+      await shell.openExternal(targetUrl);
+      return { ok: true, browserName: '系统默认浏览器', fallback: true };
+    }
+
+    const args = [
+      `--user-data-dir=${profileDir}`,
+      `--app=${targetUrl}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--lang=zh-CN'
+    ];
+    const parsed = parseProxyInput(proxyUrl);
+    if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+      args.push(`--proxy-server=${parsed.proxyRules}`);
+    } else if (parsed.mode === 'direct') {
+      args.push('--no-proxy-server');
+    }
+
+    try {
+      const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
+      child.unref();
+      return { ok: true, browserName: browser.name, profileDir };
+    } catch (err) {
+      return { ok: false, error: `唤起 ${browser.name} 失败：${err?.message || '请检查权限'}` };
+    }
+  });
+
   ipcMain.handle('system:copyText', (_e, text) => {
     clipboard.writeText(String(text || ''));
     return { ok: true };

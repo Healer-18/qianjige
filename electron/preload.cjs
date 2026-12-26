@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('aihub', {
   launchApp: (params) => ipcRenderer.invoke('launcher:launch', params),
   openPath: (targetPath) => ipcRenderer.invoke('system:openPath', targetPath),
   openExternal: (url) => ipcRenderer.invoke('system:openExternal', url),
+  openInIsolatedChrome: (params) => ipcRenderer.invoke('account:openInIsolatedChrome', params),
   copyText: (text) => ipcRenderer.invoke('system:copyText', text),
   fetchSiteMeta: (params) => ipcRenderer.invoke('system:fetchSiteMeta', params),
   captureWebview: (params) => ipcRenderer.invoke('webview:captureToClipboard', params),

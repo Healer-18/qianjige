@@ -296,6 +296,13 @@ export interface AihubBridge {
   launchApp: (params: { execPath: string }) => Promise<{ ok: boolean; error?: string }>;
   openPath: (targetPath: string) => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
+  openInIsolatedChrome: (params: { accountId: string; url: string; proxyUrl?: string }) => Promise<{
+    ok: boolean;
+    browserName?: string;
+    profileDir?: string;
+    fallback?: boolean;
+    error?: string;
+  }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
   fetchSiteMeta: (params: { url: string }) => Promise<{
     ok: boolean;
