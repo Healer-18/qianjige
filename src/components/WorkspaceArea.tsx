@@ -128,19 +128,45 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
   })();`;
 }
 
-// 在隔离 webview 内提取可见英文文本（轻量极速，仅抓尚未翻译的英文节点与输入框占位符）
-const EXTRACT_ENGLISH_SCRIPT = `(() => {
-  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA']);
+// 在隔离 webview 内提取可见英文文本（严密跳过 Google Material Symbols 等图标字体与品牌名，彻底杜绝图标变乱码汉字）
+const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
+  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA','MAT-ICON','I']);
+  const BRAND_KEEP = /^(Gemini|Muse|Claude|ChatGPT|DeepSeek|Grok|OpenAI|Meta|Kimi|YouTube|TikTok|Google|GitHub|X)$/i;
+  const ICON_FONT_RE = /material|symbol|icon|fontawesome|icomoon|codicon|lucide|glyph|remixicon|feather|octicon|bootstrap-icons/i;
+  const ICON_CLASS_RE = /\b(material-icons|material-symbols|google-symbols|mat-icon|fa-|fas|far|fab|bi-|ri-|icon)\b/i;
+
+  const isIconElement = (el) => {
+    let cur = el;
+    for (let d = 0; d < 3 && cur; d++) {
+      if (!cur || cur.nodeType !== 1) break;
+      if (skipTags.has(cur.tagName)) return true;
+      if (cur.getAttribute('aria-hidden') === 'true') return true;
+      const role = (cur.getAttribute('role') || '').toLowerCase();
+      if (role === 'img' || role === 'presentation') return true;
+      const cls = typeof cur.className === 'string' ? cur.className : '';
+      if (ICON_CLASS_RE.test(cls)) return true;
+      try {
+        const ff = getComputedStyle(cur).fontFamily || '';
+        if (ICON_FONT_RE.test(ff)) return true;
+      } catch {}
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
   const items = [];
   window.__aihubTransNodes = [];
-  const hasEn = (s) => /[A-Za-z]{2,}/.test(s) && !/[\\u4e00-\\u9fa5]/.test(s);
+  const hasEn = (s) => /[A-Za-z]{2,}/.test(s) && !/[\u4e00-\u9fa5]/.test(s);
   const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
   let node;
   while ((node = walker.nextNode()) && items.length < 55) {
     const parent = node.parentElement;
-    if (!parent || skipTags.has(parent.tagName)) continue;
+    if (!parent || isIconElement(parent)) continue;
     const raw = (node.nodeValue || '').trim();
     if (raw.length < 2 || raw.length > 220 || !hasEn(raw)) continue;
+    // 跳过蛇形图标代码标识符（如 edit_square / photo_library / auto_awesome）与常见品牌专有名词
+    if (/^[a-z0-9]+_[a-z0-9_]+$/.test(raw)) continue;
+    if (BRAND_KEEP.test(raw)) continue;
     const rect = parent.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) continue;
     window.__aihubTransNodes.push({ kind: 'text', node, orig: node.nodeValue });
@@ -150,7 +176,7 @@ const EXTRACT_ENGLISH_SCRIPT = `(() => {
   for (const inp of inputs) {
     if (items.length >= 65) break;
     const ph = (inp.getAttribute('placeholder') || '').trim();
-    if (ph.length >= 2 && hasEn(ph)) {
+    if (ph.length >= 2 && hasEn(ph) && !BRAND_KEEP.test(ph)) {
       window.__aihubTransNodes.push({ kind: 'placeholder', el: inp, orig: ph });
       items.push(ph);
     }

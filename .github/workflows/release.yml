@@ -99,12 +99,13 @@ jobs:
       - name: 上传双端安装包到对应版本 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             TAG="${{ github.event.inputs.release_tag }}"
           fi
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "千机阁 $TAG · Windows + macOS 跨平台版" --notes "千机阁 $TAG 正式构建完成，包含 Windows 与 macOS (Apple Silicon / Intel) 开箱即用安装包。"
+          if ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GH_REPO" --title "千机阁 $TAG · Windows + macOS 跨平台版" --notes "千机阁 $TAG 正式构建完成，包含 Windows 与 macOS (Apple Silicon / Intel) 开箱即用安装包。"
           fi
-          gh release upload "$TAG" dist-artifacts/*/* --clobber
+          gh release upload "$TAG" dist-artifacts/*/* --repo "$GH_REPO" --clobber

@@ -1426,6 +1426,110 @@ $s.Save();
       offlineOrPrivate: true
     };
   });
+
+  // 软件内流式下载更新安装包（实时回传进度条）并在下载完成后自动拉起安装完成升级
+  let activeUpdateAbort = null;
+  ipcMain.handle('app:cancelUpdateDownload', () => {
+    try {
+      activeUpdateAbort?.abort();
+      activeUpdateAbort = null;
+    } catch {}
+    return { ok: true };
+  });
+
+  ipcMain.handle('app:downloadAndInstallUpdate', async (_e, { url, version }) => {
+    if (!url || !/^https?:\/\//i.test(url)) {
+      return { ok: false, error: '无效的更新包下载地址' };
+    }
+    if (!/\.(exe|dmg|zip|msi|pkg)(\?.*)?$/i.test(url)) {
+      shell.openExternal(url);
+      return { ok: true, openedBrowser: true };
+    }
+
+    const emitProgress = (payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('app:updateProgress', payload);
+      }
+    };
+
+    try {
+      activeUpdateAbort?.abort();
+      const controller = new AbortController();
+      activeUpdateAbort = controller;
+
+      emitProgress({ stage: 'connecting', percent: 0, downloadedMB: 0, totalMB: 0 });
+      const resp = await session.defaultSession.fetch(url, { signal: controller.signal });
+      if (!resp.ok || !resp.body) {
+        return { ok: false, error: `下载请求失败（HTTP ${resp.status}），可点击「浏览器下载」手动获取` };
+      }
+
+      const totalBytes = Number(resp.headers.get('content-length') || 0);
+      const rawName = decodeURIComponent(path.basename(new URL(resp.url || url).pathname) || `qianjige-v${version || 'latest'}.dmg`);
+      const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_');
+      const updateDir = path.join(os.tmpdir(), 'qianjige-updates');
+      fs.mkdirSync(updateDir, { recursive: true });
+      const destPath = path.join(updateDir, safeName);
+      const ws = fs.createWriteStream(destPath);
+
+      let downloaded = 0;
+      let lastEmit = 0;
+      const reader = resp.body.getReader();
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          ws.write(Buffer.from(value));
+          downloaded += value.byteLength;
+          const now = Date.now();
+          if (now - lastEmit > 120) {
+            lastEmit = now;
+            const percent = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 50;
+            emitProgress({
+              stage: 'downloading',
+              percent,
+              downloadedMB: Number((downloaded / 1048576).toFixed(1)),
+              totalMB: totalBytes > 0 ? Number((totalBytes / 1048576).toFixed(1)) : 0
+            });
+          }
+        }
+      }
+
+      await new Promise((resolve, reject) => {
+        ws.on('finish', resolve);
+        ws.on('error', reject);
+        ws.end();
+      });
+      activeUpdateAbort = null;
+
+      emitProgress({
+        stage: 'installing',
+        percent: 100,
+        downloadedMB: Number((downloaded / 1048576).toFixed(1)),
+        totalMB: totalBytes > 0 ? Number((totalBytes / 1048576).toFixed(1)) : Number((downloaded / 1048576).toFixed(1)),
+        filePath: destPath
+      });
+
+      if (process.platform === 'win32' && /\.exe$/i.test(destPath)) {
+        const child = spawn(destPath, [], { detached: true, stdio: 'ignore' });
+        child.unref();
+        setTimeout(() => app.quit(), 900);
+      } else if (/\.dmg$|\.pkg$|\.msi$/i.test(destPath)) {
+        await shell.openPath(destPath);
+      } else {
+        shell.showItemInFolder(destPath);
+      }
+
+      return { ok: true, filePath: destPath };
+    } catch (err) {
+      activeUpdateAbort = null;
+      if (err?.name === 'AbortError') {
+        emitProgress({ stage: 'cancelled', percent: 0, downloadedMB: 0, totalMB: 0 });
+        return { ok: false, cancelled: true };
+      }
+      return { ok: false, error: `下载中断：${err?.message || '网络波动'}，可重试或改用浏览器下载` };
+    }
+  });
 }
 
 app.whenReady().then(() => {

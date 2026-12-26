@@ -519,6 +519,26 @@ export const UpdateModal: React.FC<{
   onIgnoreVersion: (ver: string) => void;
   onRecheck: () => void;
 }> = ({ data, checking, onClose, onIgnoreVersion, onRecheck }) => {
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<{
+    stage: 'connecting' | 'downloading' | 'installing' | 'cancelled';
+    percent: number;
+    downloadedMB: number;
+    totalMB: number;
+  } | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    if (!data || !window.aihub?.onUpdateProgress) return;
+    const unsub = window.aihub.onUpdateProgress((p) => {
+      setProgress(p);
+      if (p.stage === 'cancelled') {
+        setDownloading(false);
+      }
+    });
+    return () => unsub?.();
+  }, [data]);
+
   if (!data) return null;
 
   const platformLabel =
@@ -528,17 +548,46 @@ export const UpdateModal: React.FC<{
         : 'macOS (Intel 芯片)'
       : 'Windows 64位';
 
+  const handleOneClickUpdate = async () => {
+    if (!window.aihub?.downloadAndInstallUpdate) {
+      window.aihub?.openExternal(data.downloadUrl || data.releaseUrl);
+      return;
+    }
+    setErrorMsg('');
+    setDownloading(true);
+    setProgress({ stage: 'connecting', percent: 0, downloadedMB: 0, totalMB: 0 });
+    const res = await window.aihub.downloadAndInstallUpdate({
+      url: data.downloadUrl || data.releaseUrl,
+      version: data.latestVersion
+    });
+    if (!res?.ok) {
+      setDownloading(false);
+      if (!res?.cancelled) setErrorMsg(res?.error || '更新下载失败，请点击下方「浏览器下载」手动安装');
+    } else if (res.openedBrowser) {
+      setDownloading(false);
+      setProgress(null);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    await window.aihub?.cancelUpdateDownload();
+    setDownloading(false);
+    setProgress(null);
+  };
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 540, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+    <div className="modal-backdrop" onClick={() => { if (!downloading) onClose(); }}>
+      <div className="modal-box" style={{ width: 550, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <QianJiLogo size={22} />
             {data.hasUpdate ? '千机阁 · 发现新版本可升级' : '千机阁 · 软件版本检测'}
           </span>
-          <button className="mini-icon-btn" onClick={onClose}>
-            <X size={16} />
-          </button>
+          {!downloading && (
+            <button className="mini-icon-btn" onClick={onClose}>
+              <X size={16} />
+            </button>
+          )}
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
@@ -594,7 +643,7 @@ export const UpdateModal: React.FC<{
                   borderRadius: 11,
                   background: 'var(--bg-panel-2)',
                   border: '1px solid var(--border)',
-                  maxHeight: 220,
+                  maxHeight: 200,
                   overflowY: 'auto',
                   fontSize: 12.5,
                   lineHeight: 1.7,
@@ -606,32 +655,91 @@ export const UpdateModal: React.FC<{
                 {data.notes || '本次更新带来多项功能升级与稳定性优化，建议立即升级体验。'}
               </div>
 
+              {/* 实时下载与自动安装进度条 */}
+              {downloading && progress && (
+                <div
+                  style={{
+                    padding: '11px 13px',
+                    borderRadius: 10,
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-strong)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, fontWeight: 700 }}>
+                    <span style={{ color: 'var(--accent)' }}>
+                      {progress.stage === 'connecting'
+                        ? '正在连接高速下载节点...'
+                        : progress.stage === 'installing'
+                          ? '下载完成！正在自动拉起安装程序完成升级...'
+                          : `正在下载新版安装包 (${progress.percent}%)`}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      {progress.totalMB > 0
+                        ? `${progress.downloadedMB} MB / ${progress.totalMB} MB`
+                        : progress.downloadedMB > 0
+                          ? `已下载 ${progress.downloadedMB} MB`
+                          : ''}
+                    </span>
+                  </div>
+                  <div style={{ height: 8, borderRadius: 999, background: 'var(--bg-panel-2)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.max(6, progress.percent)}%`,
+                        borderRadius: 999,
+                        background:
+                          progress.stage === 'installing'
+                            ? 'linear-gradient(90deg, #10b981, #34d399)'
+                            : 'linear-gradient(90deg, var(--accent), #38bdf8)',
+                        transition: 'width 0.18s ease'
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div style={{ fontSize: 12, color: 'var(--danger)', fontWeight: 600 }}>
+                  {errorMsg}
+                </div>
+              )}
+
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                已为你自动匹配 <strong>{platformLabel}</strong> 对应更新包，升级不会丢失你的登录态、账号配置与聊天记录。
+                已为你自动匹配 <strong>{platformLabel}</strong> 对应更新包；下载完将自动拉起安装程序，你的登录态、账号配置与聊天记录全部完整保留。
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                <button
-                  className="btn btn-sm"
-                  onClick={() => {
-                    onIgnoreVersion(data.latestVersion);
-                    onClose();
-                  }}
-                >
-                  忽略此版本
-                </button>
+                {downloading ? (
+                  <button className="btn btn-sm" onClick={handleCancelDownload}>
+                    取消下载
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      onIgnoreVersion(data.latestVersion);
+                      onClose();
+                    }}
+                  >
+                    忽略此版本
+                  </button>
+                )}
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button
                     className="btn"
                     onClick={() => window.aihub?.openExternal(data.releaseUrl)}
                   >
-                    <ExternalLink size={13} /> 查看发布页
+                    <ExternalLink size={13} /> 浏览器下载
                   </button>
                   <button
                     className="btn btn-primary"
-                    onClick={() => window.aihub?.openExternal(data.downloadUrl || data.releaseUrl)}
+                    disabled={downloading}
+                    onClick={handleOneClickUpdate}
                   >
-                    <Download size={14} /> 立即下载新版 v{data.latestVersion}
+                    <Download size={14} /> {downloading ? `更新中 ${progress?.percent || 0}%` : `一键自动更新 v${data.latestVersion}`}
                   </button>
                 </div>
               </div>

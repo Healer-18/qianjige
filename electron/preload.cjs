@@ -60,5 +60,12 @@ contextBridge.exposeInMainWorld('aihub', {
   translateText: (params) => ipcRenderer.invoke('system:translate', params),
   translateBatch: (params) => ipcRenderer.invoke('system:translateBatch', params),
   fetchAvatarDataUrl: (params) => ipcRenderer.invoke('account:fetchAvatarDataUrl', params),
-  checkUpdate: () => ipcRenderer.invoke('app:checkUpdate')
+  checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
+  downloadAndInstallUpdate: (params) => ipcRenderer.invoke('app:downloadAndInstallUpdate', params),
+  cancelUpdateDownload: () => ipcRenderer.invoke('app:cancelUpdateDownload'),
+  onUpdateProgress: (cb) => {
+    const fn = (_e, payload) => cb(payload);
+    ipcRenderer.on('app:updateProgress', fn);
+    return () => ipcRenderer.removeListener('app:updateProgress', fn);
+  }
 });

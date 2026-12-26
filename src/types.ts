@@ -338,6 +338,23 @@ export interface AihubBridge {
     arch?: string;
     offlineOrPrivate?: boolean;
   }>;
+  downloadAndInstallUpdate: (params: { url: string; version?: string }) => Promise<{
+    ok: boolean;
+    filePath?: string;
+    openedBrowser?: boolean;
+    cancelled?: boolean;
+    error?: string;
+  }>;
+  cancelUpdateDownload: () => Promise<{ ok: boolean }>;
+  onUpdateProgress: (
+    cb: (payload: {
+      stage: 'connecting' | 'downloading' | 'installing' | 'cancelled';
+      percent: number;
+      downloadedMB: number;
+      totalMB: number;
+      filePath?: string;
+    }) => void
+  ) => () => void;
 }
 
 declare global {
