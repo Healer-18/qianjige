@@ -613,7 +613,7 @@ export function createInitialNotes(): NoteItem[] {
     {
       id: 'note-manual',
       title: '📘 千机阁 · 官方使用说明书',
-      updatedAt: 'v1.0 官方手册',
+      updatedAt: 'v2.0 官方手册',
       content: `欢迎使用 千机阁 (QianJi Studio) · 多 AI 独立隔离协作工作室！
 
 【1. 一号一隔离，几十个号零串号】

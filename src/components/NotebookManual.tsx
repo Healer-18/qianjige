@@ -271,7 +271,7 @@ export const NotebookManual: React.FC<Props> = ({
                         fontWeight: 700
                       }}
                     >
-                      v1.0 · 官方使用说明书
+                      v2.0 · 官方使用说明书
                     </span>
                   </div>
                   <div style={{ fontSize: 12.5, color: 'rgba(250,248,245,0.78)', marginTop: 4 }}>

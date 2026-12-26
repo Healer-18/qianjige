@@ -1,6 +1,6 @@
 {
   "name": "qianjige-studio",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "千机阁 (QianJi Studio) - 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室",
   "license": "MIT",
   "main": "electron/main.cjs",

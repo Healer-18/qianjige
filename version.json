@@ -1,12 +1,12 @@
 {
-  "version": "1.0.0",
-  "title": "千机阁 v1.0.0 · 跨平台首发版",
+  "version": "2.0.0",
+  "title": "千机阁 v2.0.0 · 跨平台旗舰版",
   "publishedAt": "2026-12-26",
-  "notes": "- 真·多号独立隔离沙箱与单屏保活瞬切工作台\n- 单窗口快捷配网 + 内置 sing-box 多国端口分流\n- 自动抓取账户真实头像与原设定名称 + Muse 真实额度同步\n- AI 专属群聊中心 + 赛博办公指挥中枢（摸鱼/刷抖音状态剧场）\n- 内置 8 款高格调主题配色与自动更新检测弹窗",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/latest",
+  "notes": "### 千机阁 v2.0.0 重磅升级亮点\n\n- **品牌焕新**：正式定名「千机阁」，启用高定「玄墨星阁」透明圆角官方图标\n- **单屏保活瞬切 + 多屏自由延展**：默认点击账号 0 毫秒整屏秒切不刷新，按需手动展开 2/3/4 屏或自由浮窗\n- **单窗口快捷独立配网 + 内置 sing-box 多国分流**：支持 HTTP/SOCKS5/四段式静态 IP 单窗秒切与订阅多端口映射\n- **真实头像与原账号名称自动同步 + Muse 真实额度 1 秒精准同步**\n- **AI 专属群聊中心**：智能匹配模型建群、实时同步全部新加 AI、一键添加豆包/Kimi/通义千问进群\n- **千机阁 · 赛博办公指挥中枢**：12 款一人千面定制角色坐进赛博工位，自动上演摸鱼/刷抖音/打游戏趣味剧场\n- **左侧栏自动独立拉出多开/自媒体板块**（如抖音/小红书独立成栏）\n- **新增 3 套高格调主题配色**（雾霭蓝灰 / 青瓷茶韵 / 星夜暮蓝）\n- **4 重图标字体防乱码自动中文翻译** + **软件内带实时进度条一键自动更新**",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/latest",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/latest",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/latest"
+    "win": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0"
   }
 }
