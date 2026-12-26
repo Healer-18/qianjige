@@ -418,6 +418,7 @@ interface SingleWindowProps {
   account: AccountItem;
   index: number;
   focused: boolean;
+  hidden?: boolean;
   isFloating: boolean;
   zoom: number;
   autoChinese: boolean;
@@ -440,6 +441,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   account,
   index,
   focused,
+  hidden,
   isFloating,
   zoom,
   autoChinese,
@@ -730,8 +732,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   };
 
   const floatingStyle: React.CSSProperties | undefined = isFloating
-    ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: rect.zIndex }
-    : undefined;
+    ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: rect.zIndex, ...(hidden ? { display: 'none' } : {}) }
+    : hidden
+      ? { display: 'none' }
+      : undefined;
 
   return (
     <div
@@ -1016,12 +1020,13 @@ export const WorkspaceArea: React.FC<Props> = ({
   };
 
   const isFloating = layoutMode === 'free';
+  const activeSingleId =
+    openAccounts.find((a) => a.id === focusedAccountId)?.id || openAccounts[openAccounts.length - 1]?.id || null;
 
   const getSmartGridStyle = (): React.CSSProperties | undefined => {
     if (isFloating) return undefined;
     const count = openAccounts.length;
-    if (count <= 1) return { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' };
-    if (layoutMode === 'tile-1') return { gridTemplateColumns: '1fr', gridTemplateRows: `repeat(${count}, minmax(0, 1fr))` };
+    if (layoutMode === 'tile-1' || count <= 1) return { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' };
     if (layoutMode === 'tile-2') {
       const rows = Math.ceil(count / 2);
       return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
@@ -1187,8 +1192,19 @@ export const WorkspaceArea: React.FC<Props> = ({
               className="btn btn-sm"
               style={{ padding: '3px 7px', fontSize: 11 }}
               onClick={() => setOpenDrop((d) => (d === 'arrange' ? 'none' : 'arrange'))}
+              title="默认单屏秒切，需要多窗口并排对比时在此手动开启多屏"
             >
-              <Columns2 size={11} /> 排列 <ChevronDown size={10} />
+              <Columns2 size={11} />
+              {layoutMode === 'tile-1'
+                ? '单屏'
+                : layoutMode === 'tile-2'
+                  ? '2屏'
+                  : layoutMode === 'tile-3'
+                    ? '3屏'
+                    : layoutMode === 'tile-4'
+                      ? '4屏'
+                      : '自由窗'}
+              <ChevronDown size={10} />
             </button>
             {openDrop === 'arrange' && (
               <div
@@ -1196,7 +1212,7 @@ export const WorkspaceArea: React.FC<Props> = ({
                   position: 'absolute',
                   right: 0,
                   top: 30,
-                  width: 136,
+                  width: 146,
                   background: 'var(--bg-card)',
                   border: '1px solid var(--border)',
                   borderRadius: 10,
@@ -1210,7 +1226,7 @@ export const WorkspaceArea: React.FC<Props> = ({
               >
                 {(
                   [
-                    { id: 'tile-1', label: '单屏铺满 (1屏)' },
+                    { id: 'tile-1', label: '单屏切换 (默认)' },
                     { id: 'tile-2', label: '左右并排 (2屏)' },
                     { id: 'tile-3', label: '三列平铺 (3屏)' },
                     { id: 'tile-4', label: '四宫格 (2×2)' },
@@ -1378,6 +1394,7 @@ export const WorkspaceArea: React.FC<Props> = ({
               account={acc}
               index={idx}
               focused={focusedAccountId === acc.id}
+              hidden={layoutMode === 'tile-1' && acc.id !== activeSingleId}
               isFloating={isFloating}
               zoom={acc.zoomFactor ?? globalZoom}
               autoChinese={autoChinese}

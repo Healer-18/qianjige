@@ -338,7 +338,8 @@ export default function App() {
 
       const nextState: PersistedAppState = {
         ...initialState,
-        version: 6,
+        version: 7,
+        layoutMode: initialState.version < 7 ? 'tile-1' : initialState.layoutMode || 'tile-1',
         globalZoom: initialState.globalZoom && initialState.globalZoom < 0.9 ? 1.0 : initialState.globalZoom ?? 1.0,
         proxies: cleanProxies,
         accounts: cleanedAccounts,
@@ -414,12 +415,9 @@ export default function App() {
     setState((prev) => {
       const exists = prev.openAccountIds.includes(accountId);
       const openAccountIds = exists ? prev.openAccountIds : [...prev.openAccountIds, accountId];
-      let layoutMode = prev.layoutMode;
-      if (!exists && layoutMode === 'tile-1' && openAccountIds.length === 2) layoutMode = 'tile-2';
-      else if (!exists && layoutMode === 'tile-2' && openAccountIds.length >= 3) layoutMode = 'tile-3';
+      // 保持用户当前选定的单屏/多屏模式，绝不擅自自动拆成多窗口（除非用户主动点右上角切换多屏）
       return {
         ...prev,
-        layoutMode,
         openAccountIds,
         accounts: prev.accounts.map((a) => (a.id === accountId ? { ...a, status: 'online' } : a))
       };

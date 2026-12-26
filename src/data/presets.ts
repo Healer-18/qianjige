@@ -658,9 +658,9 @@ export function createInitialMetrics(): MetricBucket[] {
 export function createDefaultState(): PersistedAppState {
   const canvas = createInitialCanvas();
   return {
-    version: 5,
+    version: 7,
     theme: 'system',
-    layoutMode: 'tile-3',
+    layoutMode: 'tile-1',
     globalZoom: 1.0,
     accounts: createInitialAccounts(),
     proxies: createInitialProxies(),
