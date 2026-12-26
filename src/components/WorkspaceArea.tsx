@@ -176,15 +176,15 @@ function buildApplyTranslationScript(translated: string[]): string {
   })();`;
 }
 
-// 精准检测当前隔离窗口登录状态，并按 Muse 官方「设置 → 通用 → 使用情况」弹窗结构精确解析真实用量（绝不误扫聊天记录）
-const READ_QUOTA_SCRIPT = `(() => {
+// 精准检测当前隔离窗口登录状态、自动抓取账户设置的真实个人头像，并按 Muse 官方「设置 → 通用 → 使用情况」弹窗精准解析真实用量
+const READ_QUOTA_SCRIPT = String.raw`(() => {
   const url = (location.href || '').toLowerCase();
   const fullText = document.body?.innerText || '';
   const bodyHead = fullText.slice(0, 6000);
   const hasChatBox = Boolean(
     document.querySelector('textarea, div[contenteditable="true"][role="textbox"], div[contenteditable="true"]')
   );
-  const isLoginUrl = /\\/login|\\/sign[_-]?in|\\/auth\\/|accounts\\.google\\.com|auth\\.meta\\.com/.test(url);
+  const isLoginUrl = /\/login|\/sign[_-]?in|\/auth\/|accounts\.google\.com|auth\.meta\.com/.test(url);
   const hasBigLoginForm = Boolean(document.querySelector('input[type="password"]')) || (
     /log in or create an account|sign in to continue|登录或创建账户|扫码登录/i.test(bodyHead) && !hasChatBox
   );
@@ -196,16 +196,15 @@ const READ_QUOTA_SCRIPT = `(() => {
   let resetAt = undefined;
 
   // 严格锚定 Muse 官方「设置 -> 通用 -> 使用情况 / Usage」弹窗区域，彻底避免误读聊天记录
-  const usageAnchor = fullText.search(/(?:使用情况|Usage)\\s*[\\r\\n]+[\\s\\S]{0,180}?(?:免费版|额外的使用额度|周限额重置时间|Extra usage|Weekly limit|Free\\b)/i);
+  const usageAnchor = fullText.search(/(?:使用情况|Usage)\s*[\r\n]+[\s\S]{0,180}?(?:免费版|额外的使用额度|周限额重置时间|Extra usage|Weekly limit|Free\b)/i);
   if (usageAnchor !== -1) {
     const seg = fullText.slice(usageAnchor, usageAnchor + 700);
     hasUsagePanel = true;
 
-    // 1. 解析「免费版」已使用百分比 -> 可用百分比 = 100 - 已使用%
-    const freeBlock = seg.match(/(?:免费版|Free(?:\\s+plan)?)([\\s\\S]{0,180}?)(?=额外的使用额度|Extra usage|升级|Upgrade|$)/i);
+    const freeBlock = seg.match(/(?:免费版|Free(?:\s+plan)?)([\s\S]{0,180}?)(?=额外的使用额度|Extra usage|升级|Upgrade|$)/i);
     let freeUsed = undefined;
     if (freeBlock) {
-      const mUsed = freeBlock[1].match(/(?:已使用|used)\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:used|已使用)/i);
+      const mUsed = freeBlock[1].match(/(?:已使用|used)\s*(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:used|已使用)/i);
       if (mUsed) {
         const raw = Number(mUsed[1] ?? mUsed[2]);
         if (!Number.isNaN(raw) && raw >= 0 && raw <= 100) {
@@ -213,29 +212,26 @@ const READ_QUOTA_SCRIPT = `(() => {
           percent = Math.max(0, Math.min(100, 100 - raw));
         }
       }
-      const mReset = freeBlock[1].match(/(?:周限额重置时间|Weekly limit resets?)[:：\\s]*([^\\r\\n]{1,24})/i);
+      const mReset = freeBlock[1].match(/(?:周限额重置时间|Weekly limit resets?)[:：\s]*([^\r\n]{1,24})/i);
       if (mReset) {
         resetAt = '重置: ' + mReset[1].trim();
       }
     }
 
-    // 2. 解析「额外的使用额度」中的真实剩余词元（如：已使用 2% (剩余 273 亿个词元) 或 2% used (27.3B tokens remaining)）
-    const extraBlock = seg.match(/(?:额外的使用额度|Extra usage)([\\s\\S]{0,220}?)(?=升级|Upgrade|语言|Language|$)/i);
+    const extraBlock = seg.match(/(?:额外的使用额度|Extra usage)([\s\S]{0,220}?)(?=升级|Upgrade|语言|Language|$)/i);
     let extraUsed = undefined;
     if (extraBlock) {
-      const mExtraUsed = extraBlock[1].match(/(?:已使用|used)\\s*(\\d{1,3})\\s*%|(\\d{1,3})\\s*%\\s*(?:used|已使用)/i);
+      const mExtraUsed = extraBlock[1].match(/(?:已使用|used)\s*(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:used|已使用)/i);
       if (mExtraUsed) {
         const raw = Number(mExtraUsed[1] ?? mExtraUsed[2]);
         if (!Number.isNaN(raw) && raw >= 0 && raw <= 100) extraUsed = raw;
       }
 
-      // 中文：剩余 273 亿个词元 / 剩余 1500 万个词元
-      const mRemZh = extraBlock[1].match(/剩余\\s*([\\d.,]+)\\s*(亿|万|百万|千)/);
+      const mRemZh = extraBlock[1].match(/剩余\s*([\d.,]+)\s*(亿|万|百万|千)/);
       if (mRemZh) {
         remaining = mRemZh[1].replace(/,/g, '') + mRemZh[2];
       } else {
-        // 英文：27.3B tokens remaining / 273M remaining
-        const mRemEn = extraBlock[1].match(/([\\d.,]+)\\s*([BMK])\\s*(?:tokens?\\s*)?(?:remaining|left)/i);
+        const mRemEn = extraBlock[1].match(/([\d.,]+)\s*([BMK])\s*(?:tokens?\s*)?(?:remaining|left)/i);
         if (mRemEn) {
           const num = parseFloat(mRemEn[1].replace(/,/g, ''));
           const unit = mRemEn[2].toUpperCase();
@@ -249,7 +245,6 @@ const READ_QUOTA_SCRIPT = `(() => {
       }
     }
 
-    // 如果只抓到了额外额度已用百分比但没抓到免费版，也按 100 - extraUsed 补齐可用百分比
     if (percent === undefined && extraUsed !== undefined) {
       percent = Math.max(0, Math.min(100, 100 - extraUsed));
     }
@@ -307,7 +302,8 @@ const READ_QUOTA_SCRIPT = `(() => {
         }
 
         const isRound = isCircularNode(el);
-        const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
+        const clsStr = typeof el.className === 'string' ? el.className : '';
+        const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + clsStr).toLowerCase();
         const hasKeyword = /avatar|profile|头像|user|muse|portrait|character/.test(altClass);
         const inRightProfile = rect.left > vw * 0.62 && rect.top < 360 && rect.width >= 56;
         const inHeaderOrCorner = rect.top < 110 || rect.left < 160 || rect.bottom > vh - 110;
@@ -350,7 +346,7 @@ const READ_QUOTA_SCRIPT = `(() => {
             }
           } catch {}
         }
-        if (!avatarUrl && best.src && /^https?:\/\//i.test(best.src)) {
+        if (!avatarUrl && best.src && (best.src.startsWith('http://') || best.src.startsWith('https://'))) {
           avatarUrl = best.src;
         }
       }
