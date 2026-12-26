@@ -7,12 +7,12 @@
 **一人坐镇中枢，统御千军万马 · 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室**
 
 [![Platform](https://img.shields.io/badge/平台-Windows%20%7C%20macOS%20(Apple%20Silicon%20%26%20Intel)-e11d48?style=flat-square)](#快速开始)
+[![Google Auth](https://img.shields.io/badge/谷歌全家桶-正版%20Chrome%20无边框融合%20·%20100%25%20秒登-16a34a?style=flat-square)](#核心亮点)
 [![Electron](https://img.shields.io/badge/架构-Electron%20%2B%20React%20%2B%20TypeScript-2563eb?style=flat-square)](#技术架构)
-[![Proxy](https://img.shields.io/badge/代理内核-内置%20sing--box%20多端口独立分流-16a34a?style=flat-square)](#核心亮点)
+[![Proxy](https://img.shields.io/badge/代理内核-内置%20sing--box%20多端口独立分流-0ea5e9?style=flat-square)](#核心亮点)
 [![License](https://img.shields.io/badge/开源协议-MIT-f59e0b?style=flat-square)](./LICENSE)
-[![Stars](https://img.shields.io/github/stars/Healer-18/qianjige?style=flat-square)](https://github.com/Healer-18/qianjige/stargazers)
 
-[界面实拍预览](#界面实拍预览) · [核心亮点](#核心亮点) · [功能全景](#功能全景) · [快速开始](#快速开始) · [本地控制服务](#本地控制服务与扩展) · [详细使用说明书](./docs/使用说明书.md) · [打包安装版](#打包正式安装包)
+[下载最新安装包 (Windows / Mac)](https://github.com/Healer-18/qianjige/releases/latest) · [界面实拍预览](#界面实拍预览) · [核心亮点](#核心亮点) · [功能全景](#功能全景) · [快速开始](#快速开始) · [本地控制服务](#本地控制服务与扩展) · [详细使用说明书](./docs/使用说明书.md)
 
 </div>
 
@@ -22,11 +22,12 @@
 
 **千机阁（QianJi Studio）** 是一款专为 AI 重度创作者、自媒体矩阵操盘手与一人团队打造的开源桌面级工作台。
 
-它彻底解决了日常多账号操作中的四大痛点：
-1. **串号与登录冲突**：每个账号拥有完全独立的 `Partition` 隔离沙箱（独立缓存、Cookie、本地存储、指纹与代理通道），同一平台可同时登录 6~50+ 个账号互不干扰。
-2. **多窗口独立分网难**：既支持**单窗口 1 秒快捷独立配网**（直接给某个窗口绑定专属住宅 IP 或本地端口），又内置 **`sing-box` 多端口代理内核**，一条订阅链接即可在本地映射出几十个独立端口，真正实现「一号一国一 IP」。
-3. **多 AI 协同割裂**：内置 **AI 专属对话群聊中心**，输入业务需求即可自动匹配最擅长的异构模型组合建群，支持 `@全体` / `@单成员`、4 种协作模式与**一键汇总各窗口最新回复**。
-4. **管理混乱与额度不透明**：配备 **2D 机能办公室实时盯盘看板**、**Muse 官方真实额度 1 秒自动精准同步**、**6 模式创作工作台**、**全网页自动中文翻译**以及**本地 MCP 服务接口**。
+它彻底击穿了日常多账号操作与同类开源聚合工具中的五大核心痛点：
+1. **彻底攻克 Google 全家桶登录被拒难题（行业老大难）**：市面上绝大多数 Electron 多开/聚合工具都会在谷歌登录时卡死在「此浏览器或应用可能不安全」。千机阁独创 **「正版 Chrome / Edge 无边框一步到位融合引擎」**——自动调用带官方签名的正版浏览器并分配账号专属独立目录与独立代理，**自动剥离外框标题栏无缝融进千机阁右侧工作区**，支持 **Gmail（谷歌邮箱）、Gemini、YouTube，以及 Claude / ChatGPT 里的「使用 Google 账号继续登录」** 100% 绿灯秒登、永久记住登录态、绝不串号；切号/开弹窗/最小化自动隐身，不增加安装包体积且支持便携版目录兜底！
+2. **多号串号与登录冲突**：每个账号拥有完全独立的 `Partition` 隔离沙箱（独立缓存、Cookie、本地存储、指纹与代理通道），同一平台可同时登录 6~50+ 个账号互不干扰。
+3. **多窗口独立分网难**：既支持**单窗口 1 秒快捷独立配网**（直接给某个窗口绑定专属住宅 IP 或本地端口），又内置 **`sing-box` 多端口代理内核**，一条订阅链接即可在本地映射出几十个独立端口，真正实现「一号一国一 IP」。
+4. **多 AI 协同割裂**：内置 **AI 专属对话群聊中心**，输入业务需求即可自动匹配最擅长的异构模型组合建群，支持 `@全体` / `@单成员`、4 种协作模式与**一键汇总各窗口最新回复**。
+5. **管理混乱与额度不透明**：配备 **2D 赛博办公指挥中枢**、**Muse 官方真实额度 1 秒自动精准同步**、**6 模式创作工作台**、**软件内一键在线自动更新**以及**本地 MCP 服务接口**。
 
 ---
 
@@ -65,13 +66,14 @@
 
 | 能力模块 | 亮点说明 |
 | :--- | :--- |
-| **真·多号独立隔离沙箱** | 基于 Electron 独立 `persist:` 分区，每个窗口隔离 Cookie、缓存与会话，支持 Muse、ChatGPT、Grok、Claude、DeepSeek、Gemini、豆包、Kimi、谷歌邮箱、小红书、B站、抖音、X、YouTube、TikTok 等 17+ 预设平台，并支持**输入任意自定义网址自动拉取官网图标与标题**。 |
+| **独创：谷歌全系无边框融合秒登** | 彻底突破 Google「此浏览器或应用可能不安全」限制！自动为 **谷歌邮箱（Gmail）、Gemini、YouTube** 及第三方平台（Claude / ChatGPT 等）的 Google 一键登录无缝融合正版 Chrome / Edge：自动去掉外框标题栏与多余任务栏图标、绑定主窗层级实时跟随缩放、切号/弹窗自动隐身；每号独享物理隔离目录与独立代理，100% 秒登不串号，并支持 `chrome-portable/chrome.exe` 便携版兜底。 |
+| **真·多号独立隔离沙箱** | 基于 Electron 独立 `persist:` 分区，每个窗口隔离 Cookie、缓存与会话，支持 Muse、ChatGPT、Grok、Claude、DeepSeek、Gemini、豆包、Kimi、谷歌邮箱、小红书、B站、抖音、X、YouTube、TikTok 等 17+ 预设平台，并支持**输入任意自定义网址自动拉取官网图标与标题**，自媒体平台支持一键独立拉出到最左侧菜单栏。 |
 | **单窗口快捷配网 + 内置 `sing-box`** | 点击左侧账号地区、窗口顶栏盾牌或顶部状态栏即可为单个窗口独立换网（支持 `HTTP / SOCKS5 / HTTPS` 及 `IP:端口:账号:密码` 四段式静态 IP）；国内站点默认本地直连，海外站点默认跟随系统代理；粘贴订阅链接可一键启动内置 `sing-box` 映射多国独立端口。 |
 | **Muse 官方真实额度精准同步** | 精准适配 Muse 官方「设置 → 通用 → 使用情况」面板，自动解析免费版可用百分比、额外剩余词元与周限额重置时间，绝不误扫聊天记录。 |
 | **智能匹配模型 · AI 专属群聊** | 按你的任务需求（短视频脚本、编程架构、海外研报、矩阵拆单等）自动匹配模型组成独立对话群；支持双击改群名、并行讨论 / 评审流 / 接力流水线 / 指挥官按行拆单 4 种模式、一键唤醒全群窗口、一键拉取汇总全部回复，并可拆成独立窗口拖到副屏。 |
 | **高清多屏浮窗 & 丝滑中文体验** | 100% 原生锐利高清缩放，1~4 屏智能平铺与自由浮窗无缝切换；内置**自动中文网页极速翻译**、**一键高清网页截图到剪贴板**、**子页覆盖层不丢滚动条**、以及跟随 Windows / macOS 深浅色外观自适应的高级主题系统。 |
 | **2D 机能办公室 & 6 模式创作工作台** | 60fps 2D 办公室实时显示所有账号在线/休眠工位与 IP 延迟，支持拖拽排桌与单击秒切；创作工作台内置思维导图、长文图文、短视频脚本、产品方案、调研研报、自由画布 6 种模式。 |
-| **本地 MCP 服务 & 一键迁移备份** | 内置本地 `HTTP + JSON-RPC 2.0` MCP 服务（`127.0.0.1:17890`），支持外部 AI 编程工具远程操控窗口与派发指令；支持全部数据一键导出/恢复 JSON 备份。 |
+| **本地 MCP 服务 & 软件内一键自动更新** | 内置本地 `HTTP + JSON-RPC 2.0` MCP 服务（`127.0.0.1:17890`），支持外部 AI 编程工具远程操控窗口与派发指令；内置 **8 款高格调明暗自适应主题**（含雾霭蓝灰 / 青瓷茶韵 / 星夜暮蓝）；内置**在线版本检测与实时进度条一键自动升级**及全量数据 JSON 一键导出/恢复备份。 |
 
 ---
 
@@ -160,7 +162,8 @@ qianjige/
 ├── assets/                   # 品牌专属图标（qianji-logo.svg / .png / .ico）
 ├── docs/                     # 详细使用说明书
 ├── electron/
-│   ├── main.cjs              # 主进程：独立 Partition、代理路由、MCP、翻译、截图、双端窗口适配
+│   ├── main.cjs              # 主进程：独立 Partition、代理路由、MCP、翻译、截图、自动更新、双端窗口适配
+│   ├── chrome-dock.cjs       # 独创：正版 Chrome / Edge 无边框一次到位自动融合引擎（彻底攻克 Google 全系登录）
 │   ├── preload.cjs           # 安全 IPC 预加载桥接层
 │   ├── webview-preload.cjs   # 隔离窗口注入层（中文语言偏好与防自动化特征检测）
 │   ├── singbox.cjs           # 内置 sing-box 多协议订阅解析与多端口并发调度器
@@ -181,16 +184,6 @@ qianjige/
 
 ---
 
-## English
-
-**QianJi Studio** is an open-source desktop workspace for AI power users and multi-account creators: every account (Muse, ChatGPT, Grok, Claude, DeepSeek, Gemini, Douyin, Xiaohongshu, X, YouTube, TikTok and any custom site) runs in a fully isolated sandbox partition with its own cookies, cache and proxy route — log into 6–50+ accounts of the same platform side by side without conflicts. Built-in sing-box multi-port routing gives each window its own country/IP from one subscription link. An AI group-chat hub auto-matches heterogeneous models to your task, with one-click reply aggregation. 100% local storage, no telemetry. Electron + React + TypeScript, Windows & macOS.
-
-```bash
-git clone https://github.com/Healer-18/qianjige.git
-cd qianjige && npm install && npm run build:start
-```
-
 ## 开源协议
 
 本项目基于 **[MIT License](./LICENSE)** 开源，欢迎 Star、Fork 与提交 Pull Request！
-
