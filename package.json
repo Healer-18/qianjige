@@ -1,6 +1,6 @@
 {
   "name": "qianjige-studio",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "千机阁 (QianJi Studio) - 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室",
   "license": "MIT",
   "main": "electron/main.cjs",
@@ -61,7 +61,8 @@
       "artifactName": "QianJiGe-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false
     },
     "mac": {
       "icon": "assets/qianji-logo.png",

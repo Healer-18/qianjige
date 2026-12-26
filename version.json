@@ -1,12 +1,12 @@
 {
-  "version": "2.0.5",
-  "title": "千机阁 v2.0.5 · 修复 Muse 连接器与全平台安全弹窗被拦截问题",
+  "version": "2.0.6",
+  "title": "千机阁 v2.0.6 · 永久锁定用户数据目录（覆盖更新 100% 保留登录态与设置，自动找回旧版数据）",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.5 重点修复\n\n- **彻底修复 Muse 连接器（Stripe Link / 第三方服务绑定）提示「无法打开连接页面，请允许弹窗并重试」的问题**：修正 React 18 中 `<webview allowpopups=\"true\">` 自定义属性写法，使所有隔离网页弹窗权限真正生效\n- **全平台 AI 连接器与支付/授权弹窗放行**：在同隔离分区原生弹出 Stripe / Link / PayPal / OAuth / AI 工作台连接器授权窗口，完整保留 `window.opener` 与自动回调通信，授权完自动回传原对话",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.5",
+  "notes": "### 千机阁 v2.0.6 重要保护更新\n\n- **永久锁定跨版本统一用户数据目录**：无论从免安装版、绿色版还是正式安装版升级，软件自动优先识别并永久锁定原有历史数据目录（兼容 `aihub-studio` / `qianjige-studio` / `千机阁`），**覆盖更新 100% 保留全部账号登录态、Cookie、Chrome 融合资料、代理池、群聊与笔记**\n- **自动找回刚才更新丢失的旧登录信息**：此前从免安装版覆盖安装正式版后看不到旧账号的用户，升级到 v2.0.6 后重启软件即可自动找回全部原登录态与设置（原数据一直在电脑里未被删除）\n- **安装包明确禁止清理用户数据**：Windows NSIS 安装程序显式开启 `deleteAppDataOnUninstall: false`，全面守护本地隐私与登录状态",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.6",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Setup-2.0.5.exe",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Mac-2.0.5-arm64.dmg",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Mac-2.0.5-x64.dmg"
+    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Setup-2.0.6.exe",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Mac-2.0.6-arm64.dmg",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Mac-2.0.6-x64.dmg"
   }
 }

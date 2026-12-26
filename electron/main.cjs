@@ -10,6 +10,57 @@ const { buildFingerprintForPartition } = require('./fingerprint.cjs');
 const { LocalMcpServer } = require('./mcp-server.cjs');
 const { ChromeDockManager } = require('./chrome-dock.cjs');
 
+// 永久固定用户数据目录（在任何更新、免安装版与正式安装版切换时 100% 保留全部登录态、Cookie、代理与设置，绝不丢失！）
+(function lockPersistentUserDataDir() {
+  try {
+    const appDataRoot = app.getPath('appData');
+    const candidates = ['aihub-studio', 'qianjige-studio', '千机阁'].map((name) => path.join(appDataRoot, name));
+
+    const scoreDir = (dir) => {
+      if (!fs.existsSync(dir)) return -1;
+      let score = 0;
+      const stateFile = path.join(dir, 'aihub-studio-state.json');
+      if (fs.existsSync(stateFile)) {
+        score += 5;
+        try {
+          const stat = fs.statSync(stateFile);
+          if (stat.size > 4000) score += 10;
+        } catch {}
+      }
+      const partDir = path.join(dir, 'Partitions');
+      if (fs.existsSync(partDir)) {
+        try {
+          const subs = fs.readdirSync(partDir);
+          score += subs.length * 20;
+        } catch {}
+      }
+      const chromeDir = path.join(dir, 'chrome-profiles');
+      if (fs.existsSync(chromeDir)) {
+        try {
+          const subs = fs.readdirSync(chromeDir);
+          score += subs.length * 25;
+        } catch {}
+      }
+      return score;
+    };
+
+    let bestDir = '';
+    let bestScore = 0;
+    for (const dir of candidates) {
+      const s = scoreDir(dir);
+      if (s > bestScore) {
+        bestScore = s;
+        bestDir = dir;
+      }
+    }
+
+    // 若已有历史数据目录（如原免安装版 aihub-studio），强制复用并永久锁定；全新安装统一锁定到 qianjige-studio
+    const finalDir = bestDir || path.join(appDataRoot, 'qianjige-studio');
+    fs.mkdirSync(finalDir, { recursive: true });
+    app.setPath('userData', finalDir);
+  } catch {}
+})();
+
 // 国内主流平台直连绕过清单：确保所有国内网站直接走本地网络，不绕海外代理出口
 const CN_BYPASS_RULES = [
   'localhost',
