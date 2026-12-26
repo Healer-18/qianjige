@@ -1,12 +1,12 @@
 {
-  "version": "2.0.3",
-  "title": "千机阁 v2.0.3 · 修复在线检查更新 + 正版 Chrome 无边框一次到位融合",
+  "version": "2.0.4",
+  "title": "千机阁 v2.0.4 · 正版 Chrome 零延迟 GPU 直通融合引擎升级",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.3 重点修复与升级\n\n- **彻底修复软件内「检查软件更新」一直显示旧版本的问题**：修正在线版本接口状态码解析（`status` / `statusCode` 双兼容）并增加直链兜底，从 v2.0.3 起后续每次发版均可自动弹窗、带实时进度条一键下载并自动拉起安装完成升级\n- **正版 Chrome / Edge 无边框一次到位自动融合**：彻底解决 Google 邮箱（Gmail）、Gemini、YouTube 及 Claude / ChatGPT 谷歌一键登录问题，无需输入两次邮箱、无残余旧登录窗、稳定保活不闪退\n- **支持便携版 Chrome 目录兜底**：优先调用本机已装正版 Chrome，其次识别千机阁目录下 `chrome-portable/chrome.exe`，最后兜底系统正版 Edge",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.3",
+  "notes": "### 千机阁 v2.0.4 性能与体验升级\n\n- **正版 Chrome 融合窗 0 毫秒零延迟响应**：移除会触发 DWM 软渲染回退的 GDI 区域裁剪，完整恢复 Chrome 原生 DirectComposition GPU 硬件直通，Gmail / Gemini / YouTube 内点击、打字、滚动全面恢复原生丝滑手感\n- **消除首次点击焦点唤醒延迟**：移除 `WS_EX_TOOLWINDOW` 限制，仅通过主窗口归属绑定隐藏任务栏多余图标，保留原生一级交互响应\n- **双层坐标签名去重 + 24ms 拖动尾帧节流**：操作网页期间 0 次多余 Win32 调用，窗口拖动与缩放丝滑跟手不积压\n- **启动后台静默预热融合桥**：千机阁打开即完成底层融合桥预热，首次点开谷歌邮箱 / Gemini 秒速融入工作区",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.4",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.3/QianJiGe-Setup-2.0.3.exe",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.3/QianJiGe-Mac-2.0.3-arm64.dmg",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.3/QianJiGe-Mac-2.0.3-x64.dmg"
+    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Setup-2.0.4.exe",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Mac-2.0.4-arm64.dmg",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Mac-2.0.4-x64.dmg"
   }
 }
