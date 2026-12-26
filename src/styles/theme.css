@@ -698,7 +698,9 @@ select {
   padding: 10px 10px 64px;
   display: grid;
   gap: 10px;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-content: stretch;
 }
 
 .workspace-grid.tile-1 {

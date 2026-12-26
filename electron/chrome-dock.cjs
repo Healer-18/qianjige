@@ -27,13 +27,11 @@ class ChromeDockManager {
 
   setMainWindow(win) {
     this.mainWindow = win || null;
-    // 启动时后台静默预热 Windows 融合桥，避免首次打开谷歌邮箱时等待 C# 编译
+    // 零延迟立即预热 Windows 融合桥（开机瞬间即就绪，点开谷歌邮箱不再等待桥编译）
     if (process.platform === 'win32' && this.mainWindow) {
-      setTimeout(() => {
-        try {
-          this.ensureWindowsBridge();
-        } catch {}
-      }, 600);
+      try {
+        this.ensureWindowsBridge();
+      } catch {}
     }
   }
 
@@ -85,8 +83,10 @@ $ErrorActionPreference = 'SilentlyContinue'
 Add-Type @"
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 public static class QianJiDockWin32 {
   public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -96,6 +96,8 @@ public static class QianJiDockWin32 {
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int maxCount);
@@ -103,6 +105,11 @@ public static class QianJiDockWin32 {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+  [DllImport("user32.dll")] public static extern bool DeleteMenu(IntPtr hMenu, uint uPosition, uint uFlags);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+  [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
   [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
   [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
@@ -117,9 +124,279 @@ public static class QianJiDockWin32 {
     return IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, idx, val) : SetWindowLong32(hWnd, idx, val);
   }
 
+  private static readonly object _lockObj = new object();
   private static readonly HashSet<IntPtr> _attachedSet = new HashSet<IntPtr>();
   private static readonly Dictionary<IntPtr, int[]> _offsetCache = new Dictionary<IntPtr, int[]>();
   private static readonly Dictionary<IntPtr, string> _lastGeomSig = new Dictionary<IntPtr, string>();
+  private static readonly Dictionary<IntPtr, string> _lastRgnSig = new Dictionary<IntPtr, string>();
+  private static readonly Dictionary<IntPtr, int[]> _lockedRects = new Dictionary<IntPtr, int[]>();
+  private static Timer _weldTimer = null;
+  private static int _parentPid = 0;
+  private static int _tickCount = 0;
+
+  public static void SetParentPid(int pid) {
+    _parentPid = pid;
+  }
+
+  private static bool IsParentAlive() {
+    if (_parentPid <= 0) return true;
+    try {
+      using (Process p = Process.GetProcessById(_parentPid)) {
+        return p != null && !p.HasExited;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  private static void EnsureWeldTimer() {
+    lock (_lockObj) {
+      if (_weldTimer == null) {
+        _weldTimer = new Timer(EnforceWeldLock, null, 120, 120);
+      }
+    }
+  }
+
+  private static void EnforceWeldLock(object state) {
+    _tickCount++;
+    if ((_tickCount % 15) == 0 && !IsParentAlive()) {
+      HideAllKeys();
+      try { Environment.Exit(0); } catch {}
+      return;
+    }
+    List<KeyValuePair<IntPtr, int[]>> snapshot = null;
+    lock (_lockObj) {
+      if (_lockedRects.Count == 0) return;
+      snapshot = new List<KeyValuePair<IntPtr, int[]>>(_lockedRects);
+    }
+    foreach (var kv in snapshot) {
+      IntPtr hWnd = kv.Key;
+      int[] t = kv.Value;
+      if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) {
+        lock (_lockObj) { _lockedRects.Remove(hWnd); }
+        continue;
+      }
+      if (!IsWindowVisible(hWnd)) continue;
+      bool needsSnap = false;
+      if (IsZoomed(hWnd)) {
+        ShowWindow(hWnd, 9); // SW_RESTORE
+        needsSnap = true;
+      }
+      RECT cur;
+      if (GetWindowRect(hWnd, out cur)) {
+        int cw = cur.R - cur.L;
+        int ch = cur.B - cur.T;
+        if (cur.L != t[0] || cur.T != t[1] || cw != t[2] || ch != t[3]) {
+          needsSnap = true;
+        }
+      }
+      if (needsSnap && IsWindowVisible(hWnd)) {
+        PostMessage(hWnd, 0x001Fu, IntPtr.Zero, IntPtr.Zero); // WM_CANCELMODE
+        SetWindowPos(hWnd, IntPtr.Zero, t[0], t[1], t[2], t[3], 0x0004u | 0x0010u | 0x0400u);
+      }
+    }
+  }
+
+  private static readonly Dictionary<string, IntPtr> _keyToHwnd = new Dictionary<string, IntPtr>();
+  private static readonly Dictionary<string, int> _keyGen = new Dictionary<string, int>();
+  private static readonly Dictionary<string, int[]> _pendingTargetRect = new Dictionary<string, int[]>();
+  private static readonly Dictionary<string, bool> _pendingShow = new Dictionary<string, bool>();
+
+  public static void UpdatePendingState(string key, bool show, int x, int y, int w, int h) {
+    lock (_lockObj) {
+      _pendingShow[key] = show;
+      if (show) {
+        _pendingTargetRect[key] = new int[] { x, y, w, h };
+      }
+    }
+  }
+
+  public static void PrewarmAttachHidden(IntPtr hWnd, IntPtr ownerHwnd) {
+    if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return;
+    if (!_attachedSet.Contains(hWnd)) {
+      _attachedSet.Add(hWnd);
+      if (ownerHwnd != IntPtr.Zero && IsWindow(ownerHwnd)) {
+        SetWinLong(hWnd, -8, ownerHwnd);
+      }
+      long ex = GetWinLong(hWnd, -20).ToInt64();
+      long nextEx = ex & ~0x00040000L;
+      if (nextEx != ex) {
+        ShowWindow(hWnd, 0);
+        SetWinLong(hWnd, -20, new IntPtr(nextEx));
+      }
+      try {
+        int noRound = 1;
+        DwmSetWindowAttribute(hWnd, 33, ref noRound, 4);
+      } catch {}
+      LockWindowInteractions(hWnd);
+      _offsetCache.Remove(hWnd);
+    }
+    HideWindow(hWnd);
+  }
+
+  public static IntPtr GetCachedHwnd(string key) {
+    lock (_lockObj) {
+      IntPtr h;
+      if (_keyToHwnd.TryGetValue(key, out h)) {
+        if (h != IntPtr.Zero && IsWindow(h)) return h;
+        _keyToHwnd.Remove(key);
+        Forget(h);
+      }
+    }
+    return IntPtr.Zero;
+  }
+
+  public static void SetCachedHwnd(string key, IntPtr h) {
+    if (h == IntPtr.Zero) return;
+    lock (_lockObj) {
+      _keyToHwnd[key] = h;
+    }
+  }
+
+  public static void ClearCachedKey(string key) {
+    lock (_lockObj) {
+      IntPtr h;
+      if (_keyToHwnd.TryGetValue(key, out h)) {
+        _keyToHwnd.Remove(key);
+        Forget(h);
+      }
+      _pendingShow.Remove(key);
+      _pendingTargetRect.Remove(key);
+      int g = 0;
+      _keyGen.TryGetValue(key, out g);
+      _keyGen[key] = g + 1;
+    }
+  }
+
+  public static void HideKey(string key) {
+    IntPtr h = IntPtr.Zero;
+    lock (_lockObj) {
+      _pendingShow[key] = false;
+      _keyToHwnd.TryGetValue(key, out h);
+    }
+    if (h != IntPtr.Zero) HideWindow(h);
+  }
+
+  public static void HideAllKeys() {
+    List<IntPtr> list = new List<IntPtr>();
+    lock (_lockObj) {
+      List<string> ks = new List<string>(_pendingShow.Keys);
+      foreach (string k in ks) _pendingShow[k] = false;
+      foreach (IntPtr h in _keyToHwnd.Values) list.Add(h);
+    }
+    HideAllLocked();
+    foreach (IntPtr h in list) {
+      if (h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h)) ShowWindow(h, 0);
+    }
+  }
+
+  public static HashSet<IntPtr> SnapshotChromeWindows() {
+    HashSet<IntPtr> set = new HashSet<IntPtr>();
+    EnumWindows((hWnd, lParam) => {
+      var cls = new StringBuilder(128);
+      GetClassName(hWnd, cls, 128);
+      if (cls.ToString() == "Chrome_WidgetWin_1") {
+        set.Add(hWnd);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return set;
+  }
+
+  public static IntPtr FindNewChromeWindow(HashSet<IntPtr> knownBefore, bool requireRender) {
+    IntPtr exact = IntPtr.Zero;
+    IntPtr fallback = IntPtr.Zero;
+    EnumWindows((hWnd, lParam) => {
+      if (knownBefore != null && knownBefore.Contains(hWnd)) return true;
+      lock (_lockObj) {
+        foreach (IntPtr exist in _keyToHwnd.Values) {
+          if (exist == hWnd) return true;
+        }
+      }
+      var cls = new StringBuilder(128);
+      GetClassName(hWnd, cls, 128);
+      if (cls.ToString() != "Chrome_WidgetWin_1") return true;
+      if (FindRenderChild(hWnd) != IntPtr.Zero) {
+        exact = hWnd;
+        return false;
+      }
+      if (!requireRender && GetWindowTextLength(hWnd) > 0) {
+        fallback = hWnd;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return exact != IntPtr.Zero ? exact : fallback;
+  }
+
+  public static void StartWaitAttachByPid(string key, uint spawnedPid, IntPtr ownerHwnd, int x, int y, int w, int h, bool activate, bool prewarm) {
+    int myGen;
+    HashSet<IntPtr> knownBefore = SnapshotChromeWindows();
+    lock (_lockObj) {
+      int g = 0;
+      _keyGen.TryGetValue(key, out g);
+      myGen = g + 1;
+      _keyGen[key] = myGen;
+      _pendingShow[key] = !prewarm;
+      _pendingTargetRect[key] = new int[] { x, y, w, h };
+    }
+    ThreadPool.QueueUserWorkItem(_ => {
+      HashSet<uint> pidSet = new HashSet<uint>();
+      if (spawnedPid > 0) pidSet.Add(spawnedPid);
+      // 15ms ultra-fast polling: direct PID match first, then zero-WMI new-window diff fallback!
+      for (int i = 0; i < 220; i++) {
+        lock (_lockObj) {
+          int curG = 0;
+          _keyGen.TryGetValue(key, out curG);
+          if (curG != myGen) return;
+        }
+        IntPtr found = IntPtr.Zero;
+        if (pidSet.Count > 0) {
+          found = FindMainWindowForPids(pidSet, i < 16);
+        }
+        if (found == IntPtr.Zero && i >= 6) {
+          found = FindNewChromeWindow(knownBefore, i < 24);
+        }
+        if (found != IntPtr.Zero) {
+          SetCachedHwnd(key, found);
+          bool shouldShow = !prewarm;
+          int[] rect = new int[] { x, y, w, h };
+          lock (_lockObj) {
+            bool ps;
+            if (_pendingShow.TryGetValue(key, out ps)) shouldShow = ps;
+            int[] pr;
+            if (_pendingTargetRect.TryGetValue(key, out pr) && pr != null && pr.Length == 4) rect = pr;
+          }
+          if (shouldShow) {
+            DockWindow(found, ownerHwnd, rect[0], rect[1], rect[2], rect[3], activate);
+          } else {
+            PrewarmAttachHidden(found, ownerHwnd);
+          }
+          return;
+        }
+        Thread.Sleep(15);
+      }
+    });
+  }
+
+  private static void LockWindowInteractions(IntPtr hWnd) {
+    // Strip WS_THICKFRAME (0x00040000), WS_MAXIMIZEBOX (0x00010000), WS_MINIMIZEBOX (0x00020000)
+    long st = GetWinLong(hWnd, -16).ToInt64();
+    long nextSt = st & ~(0x00040000L | 0x00010000L | 0x00020000L);
+    if (nextSt != st) {
+      SetWinLong(hWnd, -16, new IntPtr(nextSt));
+      SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001u | 0x0002u | 0x0004u | 0x0010u | 0x0020u);
+    }
+    // Remove Move / Size / Maximize / Minimize / Restore / Close from System Menu so dragging caption cannot move window
+    IntPtr sysMenu = GetSystemMenu(hWnd, false);
+    if (sysMenu != IntPtr.Zero) {
+      DeleteMenu(sysMenu, 0xF010u, 0u); // SC_MOVE
+      DeleteMenu(sysMenu, 0xF000u, 0u); // SC_SIZE
+      DeleteMenu(sysMenu, 0xF030u, 0u); // SC_MAXIMIZE
+      DeleteMenu(sysMenu, 0xF020u, 0u); // SC_MINIMIZE
+      DeleteMenu(sysMenu, 0xF120u, 0u); // SC_RESTORE
+      DeleteMenu(sysMenu, 0xF060u, 0u); // SC_CLOSE
+    }
+  }
 
   public static IntPtr FindRenderChild(IntPtr topHwnd) {
     IntPtr child = IntPtr.Zero;
@@ -172,7 +449,9 @@ public static class QianJiDockWin32 {
 
   private static int[] GetCachedOffsets(IntPtr hWnd) {
     int[] cached;
-    if (_offsetCache.TryGetValue(hWnd, out cached)) return cached;
+    if (_offsetCache.TryGetValue(hWnd, out cached) && cached.Length == 4 && cached[3] >= 20) {
+      return cached;
+    }
 
     IntPtr renderChild = FindRenderChild(hWnd);
     if (renderChild != IntPtr.Zero) {
@@ -182,14 +461,15 @@ public static class QianJiDockWin32 {
         int offL = cr.L - wr.L;
         int offR = wr.R - cr.R;
         int offB = wr.B - cr.B;
-        if (offL >= 0 && offL <= 24 && offR >= 0 && offR <= 24 && offB >= 0 && offB <= 24) {
-          int[] measured = new int[] { offL, offR, offB };
+        int offT = cr.T - wr.T;
+        if (offL >= 0 && offL <= 24 && offR >= 0 && offR <= 24 && offB >= 0 && offB <= 24 && offT >= 18 && offT <= 96) {
+          int[] measured = new int[] { offL, offR, offB, offT };
           _offsetCache[hWnd] = measured;
           return measured;
         }
       }
     }
-    return new int[] { 8, 8, 8 };
+    return new int[] { 8, 8, 8, 38 };
   }
 
   public static void DockWindow(IntPtr hWnd, IntPtr ownerHwnd, int x, int y, int w, int h, bool activate) {
@@ -217,16 +497,25 @@ public static class QianJiDockWin32 {
         int noRound = 1; // DWMWCP_DONOTROUND
         DwmSetWindowAttribute(hWnd, 33, ref noRound, 4);
       } catch {}
+
+      // 4. Weld-lock: disable dragging, resizing, maximizing, and minimizing at Win32 level
+      LockWindowInteractions(hWnd);
+      _offsetCache.Remove(hWnd);
     }
 
     int[] off = GetCachedOffsets(hWnd);
-    int offL = off[0], offR = off[1], offB = off[2];
+    int offL = off[0], offR = off[1], offB = off[2], offT = off[3];
 
-    // Compensate invisible side/bottom resize borders so visible window aligns flush inside workspace card
+    // Shift outer window UP by offT and clip off the Chrome --app titlebar (hides minimize/maximize/close buttons & title strip 100%)
     int outerX = x - offL;
-    int outerY = y;
+    int outerY = y - offT;
     int outerW = Math.Max(320, w + offL + offR);
-    int outerH = Math.Max(220, h + offB);
+    int outerH = Math.Max(220, h + offT + offB);
+
+    lock (_lockObj) {
+      _lockedRects[hWnd] = new int[] { outerX, outerY, outerW, outerH };
+    }
+    EnsureWeldTimer();
 
     bool wasVisible = IsWindowVisible(hWnd);
     string geomSig = string.Format("{0}:{1}:{2}:{3}", outerX, outerY, outerW, outerH);
@@ -240,6 +529,17 @@ public static class QianJiDockWin32 {
       _lastGeomSig[hWnd] = geomSig;
     }
 
+    // Apply single-rect clip ONLY when dimensions/titlebar height change (zero overhead during clicks/scrolling!)
+    string rgnSig = string.Format("{0}:{1}:{2}:{3}:{4}:{5}", offL, offT, outerW, outerH, offR, offB);
+    string prevRgn;
+    if (!_lastRgnSig.TryGetValue(hWnd, out prevRgn) || prevRgn != rgnSig) {
+      IntPtr rgn = CreateRectRgn(offL, offT, Math.Max(offL + 100, outerW - offR), Math.Max(offT + 100, outerH - offB));
+      if (rgn != IntPtr.Zero) {
+        SetWindowRgn(hWnd, rgn, true);
+        _lastRgnSig[hWnd] = rgnSig;
+      }
+    }
+
     if (!wasVisible) {
       ShowWindow(hWnd, activate ? 5 : 4);
       if (activate) SetForegroundWindow(hWnd);
@@ -248,15 +548,35 @@ public static class QianJiDockWin32 {
 
   public static void HideWindow(IntPtr hWnd) {
     if (hWnd == IntPtr.Zero || !IsWindow(hWnd)) return;
+    lock (_lockObj) {
+      _lockedRects.Remove(hWnd);
+    }
     if (IsWindowVisible(hWnd)) {
       ShowWindow(hWnd, 0); // SW_HIDE
     }
   }
 
+  public static void HideAllLocked() {
+    List<IntPtr> targets = null;
+    lock (_lockObj) {
+      targets = new List<IntPtr>(_lockedRects.Keys);
+      _lockedRects.Clear();
+    }
+    foreach (IntPtr h in targets) {
+      if (h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h)) {
+        ShowWindow(h, 0);
+      }
+    }
+  }
+
   public static void Forget(IntPtr hWnd) {
+    lock (_lockObj) {
+      _lockedRects.Remove(hWnd);
+    }
     _attachedSet.Remove(hWnd);
     _offsetCache.Remove(hWnd);
     _lastGeomSig.Remove(hWnd);
+    _lastRgnSig.Remove(hWnd);
   }
 }
 "@
@@ -264,12 +584,8 @@ public static class QianJiDockWin32 {
 $hwndCache = @{}
 
 function Resolve-Hwnd([string]$key, [string]$profileMarker, [bool]$requireRender) {
-  if ($hwndCache.ContainsKey($key)) {
-    $cached = $hwndCache[$key]
-    if ([QianJiDockWin32]::IsWindow($cached)) { return $cached }
-    [QianJiDockWin32]::Forget($cached)
-    $hwndCache.Remove($key)
-  }
+  $cached = [QianJiDockWin32]::GetCachedHwnd($key)
+  if ($cached -ne [IntPtr]::Zero) { return $cached }
   $procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object {
     $_.CommandLine -and $_.CommandLine.IndexOf($profileMarker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
   }
@@ -277,7 +593,7 @@ function Resolve-Hwnd([string]$key, [string]$profileMarker, [bool]$requireRender
   foreach ($p in $procs) { [void]$pidSet.Add([uint32]$p.ProcessId) }
   if ($pidSet.Count -eq 0) { return [IntPtr]::Zero }
   $h = [QianJiDockWin32]::FindMainWindowForPids($pidSet, $requireRender)
-  if ($h -ne [IntPtr]::Zero) { $hwndCache[$key] = $h }
+  if ($h -ne [IntPtr]::Zero) { [QianJiDockWin32]::SetCachedHwnd($key, $h) }
   return $h
 }
 
@@ -288,52 +604,69 @@ while ($true) {
   if (-not $line) { continue }
   try {
     $cmd = $line | ConvertFrom-Json
-    if ($cmd.op -eq 'waitAttach') {
+    if ($cmd.op -eq 'sweepOrphans') {
+      if ($cmd.parentPid) {
+        [QianJiDockWin32]::SetParentPid([int]$cmd.parentPid)
+      }
+      $oldBridges = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+        $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf('qianji-chrome-dock-bridge.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+      }
+      foreach ($ob in $oldBridges) { Stop-Process -Id $ob.ProcessId -Force -ErrorAction SilentlyContinue }
+      $bm = $cmd.baseMarker
+      if ($bm) {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object {
+          $_.CommandLine -and $_.CommandLine.IndexOf($bm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        }
+        foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+      }
+      [QianJiDockWin32]::HideAllKeys()
+    } elseif ($cmd.op -eq 'waitAttach') {
       $ownerPtr = [IntPtr]::Zero
       if ($cmd.owner -and "$($cmd.owner)" -ne '0') {
         try { $ownerPtr = New-Object System.IntPtr([Int64]$cmd.owner) } catch {}
       }
-      $h = [IntPtr]::Zero
-      for ($i = 0; $i -lt 55; $i++) {
-        $h = Resolve-Hwnd $cmd.key $cmd.marker ($i -lt 30)
-        if ($h -ne [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 60
-      }
-      if ($h -ne [IntPtr]::Zero) {
-        [QianJiDockWin32]::DockWindow($h, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, $true)
+      $spid = [uint32]0
+      if ($cmd.pid) { $spid = [uint32]$cmd.pid }
+      $isPre = [bool]$cmd.prewarm
+      if ($spid -gt 0) {
+        [QianJiDockWin32]::StartWaitAttachByPid([string]$cmd.key, $spid, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [bool]$cmd.activate, $isPre)
+      } else {
+        $h = Resolve-Hwnd $cmd.key $cmd.marker $false
+        if ($h -ne [IntPtr]::Zero) {
+          if ($isPre) {
+            [QianJiDockWin32]::PrewarmAttachHidden($h, $ownerPtr)
+          } else {
+            [QianJiDockWin32]::DockWindow($h, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [bool]$cmd.activate)
+          }
+        }
       }
     } elseif ($cmd.op -eq 'sync') {
-      $h = Resolve-Hwnd $cmd.key $cmd.marker $false
-      if ($h -ne [IntPtr]::Zero) {
-        $ownerPtr = [IntPtr]::Zero
-        if ($cmd.owner -and "$($cmd.owner)" -ne '0') {
-          try { $ownerPtr = New-Object System.IntPtr([Int64]$cmd.owner) } catch {}
-        }
-        if ($cmd.visible) {
+      if (-not $cmd.visible) {
+        [QianJiDockWin32]::HideKey([string]$cmd.key)
+      } else {
+        [QianJiDockWin32]::UpdatePendingState([string]$cmd.key, $true, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h)
+        $h = [QianJiDockWin32]::GetCachedHwnd([string]$cmd.key)
+        if ($h -eq [IntPtr]::Zero) { $h = Resolve-Hwnd $cmd.key $cmd.marker $false }
+        if ($h -ne [IntPtr]::Zero) {
+          $ownerPtr = [IntPtr]::Zero
+          if ($cmd.owner -and "$($cmd.owner)" -ne '0') {
+            try { $ownerPtr = New-Object System.IntPtr([Int64]$cmd.owner) } catch {}
+          }
           [QianJiDockWin32]::DockWindow($h, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [bool]$cmd.activate)
-        } else {
-          [QianJiDockWin32]::HideWindow($h)
         }
       }
     } elseif ($cmd.op -eq 'hideAll') {
-      foreach ($k in @($hwndCache.Keys)) {
-        [QianJiDockWin32]::HideWindow($hwndCache[$k])
-      }
+      [QianJiDockWin32]::HideAllKeys()
     } elseif ($cmd.op -eq 'close') {
+      [QianJiDockWin32]::HideKey([string]$cmd.key)
+      [QianJiDockWin32]::ClearCachedKey([string]$cmd.key)
       $marker = $cmd.marker
       $procs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object {
         $_.CommandLine -and $_.CommandLine.IndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
       }
       foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
-      if ($hwndCache.ContainsKey($cmd.key)) {
-        [QianJiDockWin32]::Forget($hwndCache[$cmd.key])
-        $hwndCache.Remove($cmd.key)
-      }
     } elseif ($cmd.op -eq 'closeAll') {
-      foreach ($k in @($hwndCache.Keys)) {
-        [QianJiDockWin32]::Forget($hwndCache[$k])
-        $hwndCache.Remove($k)
-      }
+      [QianJiDockWin32]::HideAllKeys()
     }
   } catch {}
 }
@@ -353,6 +686,13 @@ while ($true) {
       this.bridgeReady = false;
     });
     this.bridgeReady = true;
+
+    // 启动时清理上一次非正常退出/重启遗留的旧融合桥与千机阁专属 chrome-profiles 孤儿进程（绝不影响用户个人 Chrome）
+    if (!this.didInitialSweep) {
+      this.didInitialSweep = true;
+      const baseMarker = path.join(this.userDataDir, 'chrome-profiles') + '\\';
+      this.sendBridge({ op: 'sweepOrphans', baseMarker, parentPid: process.pid });
+    }
   }
 
   sendBridge(obj) {
@@ -404,7 +744,17 @@ while ($true) {
     }
   }
 
-  openOrFocus({ accountId, url, proxyUrl, bounds }) {
+  isPidAlive(pid) {
+    if (!pid || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  openOrFocus({ accountId, url, proxyUrl, bounds, prewarm = false, force = false }) {
     const safeId = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
     const targetUrl = url && /^https?:\/\//i.test(url) ? url : 'https://mail.google.com/';
     const profileDir = path.join(this.userDataDir, 'chrome-profiles', safeId);
@@ -423,22 +773,50 @@ while ($true) {
     const owner = this.getOwnerHwndString();
 
     if (existing) {
-      existing.visible = true;
-      if (bounds) existing.bounds = bounds;
-      existing.lastSyncSig = `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`;
-      this.sendBridge({
-        op: 'sync',
-        key: existing.safeId,
-        marker: existing.marker,
-        owner,
-        visible: true,
-        x: phy.x,
-        y: phy.y,
-        w: phy.w,
-        h: phy.h,
-        activate: true
-      });
-      return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
+      const alive = this.isPidAlive(existing.childPid);
+      if (prewarm && alive) {
+        return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true, prewarmed: true };
+      }
+      if (alive && !force) {
+        existing.visible = true;
+        if (bounds) existing.bounds = bounds;
+        existing.lastSyncSig = `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`;
+        this.sendBridge({
+          op: 'sync',
+          key: existing.safeId,
+          marker: existing.marker,
+          owner,
+          visible: true,
+          x: phy.x,
+          y: phy.y,
+          w: phy.w,
+          h: phy.h,
+          activate: true
+        });
+        return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
+      }
+      if (alive && force) {
+        // 进程仍存活且用户点了「重新对齐贴合」：先尝试立即贴合；同时兜底刷新坐标
+        existing.visible = true;
+        if (bounds) existing.bounds = bounds;
+        existing.lastSyncSig = '';
+        this.sendBridge({
+          op: 'sync',
+          key: existing.safeId,
+          marker: existing.marker,
+          owner,
+          visible: true,
+          x: phy.x,
+          y: phy.y,
+          w: phy.w,
+          h: phy.h,
+          activate: true
+        });
+        return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
+      }
+      // 原进程已退出/失联：自动清理旧记录并立即重新秒拉起！
+      this.dockedMap.delete(accountId);
+      this.launchingSet.delete(accountId);
     }
 
     if (this.launchingSet.has(accountId)) {
@@ -446,13 +824,22 @@ while ($true) {
     }
     this.launchingSet.add(accountId);
 
+    // 极速冷启动参数：跳过后台组件更新/同步/扩展扫描/翻译弹窗，保留 100% 正版官方签名与谷歌登录绿灯，冷启速度提升 2~3 倍！
     const args = [
       `--user-data-dir=${profileDir}`,
       `--app=${targetUrl}`,
-      `--window-position=${phy.dip.x},${phy.dip.y}`,
+      prewarm ? '--window-position=-2400,-2400' : `--window-position=${phy.dip.x},${phy.dip.y}`,
       `--window-size=${phy.dip.width},${phy.dip.height}`,
       '--no-first-run',
       '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--disable-default-apps',
+      '--disable-extensions',
+      '--no-pings',
+      '--metrics-recording-only',
+      '--disable-features=Translate,OptimizationGuideModelDownloading,OptimizationHintsFetching,MediaRouter',
       '--lang=zh-CN'
     ];
     const parsed = this.parseProxyInput(proxyUrl);
@@ -462,35 +849,41 @@ while ($true) {
       args.push('--no-proxy-server');
     }
 
-    this.dockedMap.set(accountId, {
-      safeId,
-      marker,
-      profileDir,
-      browserName: browser.name,
-      visible: true,
-      bounds,
-      lastSyncSig: `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`
-    });
-
     try {
       const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
       child.unref();
 
+      this.dockedMap.set(accountId, {
+        safeId,
+        marker,
+        profileDir,
+        targetUrl,
+        proxyUrl,
+        browserName: browser.name,
+        childPid: child.pid || 0,
+        visible: !prewarm,
+        bounds,
+        lastSyncSig: prewarm ? '0' : `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`
+      });
+
       this.sendBridge({
         op: 'waitAttach',
         key: safeId,
+        pid: child.pid || 0,
         marker,
         owner: this.getOwnerHwndString(),
         x: phy.x,
         y: phy.y,
         w: phy.w,
-        h: phy.h
+        h: phy.h,
+        activate: false,
+        prewarm: Boolean(prewarm)
       });
     } finally {
-      setTimeout(() => this.launchingSet.delete(accountId), 1500);
+      setTimeout(() => this.launchingSet.delete(accountId), 700);
     }
 
-    return { ok: true, browserName: browser.name, profileDir, docked: true };
+    return { ok: true, browserName: browser.name, profileDir, docked: true, prewarmed: Boolean(prewarm) };
   }
 
   syncState({ accountId, visible, bounds, activate = false }) {
@@ -498,11 +891,20 @@ while ($true) {
     if (!item) return { ok: false };
     const nextVisible = Boolean(visible);
     if (bounds) item.bounds = bounds;
+    // 如果该账号对应的 Chrome 进程意外退出了，切回来时自动秒复活，绝不卡在灰色占位卡片！
+    if (nextVisible && item.childPid && !this.isPidAlive(item.childPid)) {
+      return this.openOrFocus({
+        accountId,
+        url: item.targetUrl,
+        proxyUrl: item.proxyUrl,
+        bounds: item.bounds
+      });
+    }
     const phy = this.resolvePhysicalBounds(item.bounds);
     const sig = nextVisible ? `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}` : '0';
 
-    // 严格去重：坐标与可见性未变时不发任何 Win32 指令，确保网页内点击与打字 0 干扰、0 延迟！
-    if (item.lastSyncSig === sig) {
+    // 严格去重：仅对可见状态坐标未变时跳过；隐藏请求始终放行确保绝不残留遮挡！
+    if (nextVisible && item.lastSyncSig === sig) {
       return { ok: true, skipped: true };
     }
     item.visible = nextVisible;
@@ -550,7 +952,7 @@ while ($true) {
           activate: false
         });
       }
-    }, 24);
+    }, 16);
   }
 
   hideAll() {

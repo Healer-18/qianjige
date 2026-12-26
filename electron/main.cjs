@@ -1113,11 +1113,11 @@ function registerIpcHandlers() {
   });
 
   // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动停靠融合进千机阁右侧工作区
-  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl, bounds }) => {
+  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl, bounds, prewarm, force }) => {
     if (!chromeDockManager) {
       return { ok: false, error: '融合引擎尚未就绪' };
     }
-    const res = chromeDockManager.openOrFocus({ accountId, url, proxyUrl, bounds });
+    const res = chromeDockManager.openOrFocus({ accountId, url, proxyUrl, bounds, prewarm: Boolean(prewarm), force: Boolean(force) });
     if (!res.ok && url && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
       return { ok: true, browserName: '系统默认浏览器', fallback: true };

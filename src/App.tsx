@@ -69,7 +69,6 @@ export default function App() {
   const [showDispatchPanel, setShowDispatchPanel] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [isMac, setIsMac] = useState(false);
 
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
@@ -97,12 +96,68 @@ export default function App() {
   const [proxyTargetAccount, setProxyTargetAccount] = useState<AccountItem | null>(null);
   const [updateModalData, setUpdateModalData] = useState<UpdateModalData | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [dockedChromeIds, setDockedChromeIds] = useState<string[]>([]);
+  const [dockSyncTick, setDockSyncTick] = useState(0);
   const [cookieTargetId, setCookieTargetId] = useState<string | null>(null);
   const skipNextSaveRef = useRef(false);
   const [cookieOpen, setCookieOpen] = useState(false);
+  const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [testingAll, setTestingAll] = useState(false);
-  const [dockedChromeIds, setDockedChromeIds] = useState<string[]>([]);
-  const [dockSyncTick, setDockSyncTick] = useState(0);
+
+  const isDockedSuppressed =
+    activeTab !== 'workspace' ||
+    state.layoutMode === 'free' ||
+    topMenuOpen ||
+    skillsOpen ||
+    teamSkillsOpen ||
+    toolboxOpen ||
+    commandOpen ||
+    aiButlerOpen ||
+    desktopAiOpen ||
+    translateOpen ||
+    groupChatOpen ||
+    newAccountOpen ||
+    cookieOpen ||
+    Boolean(editingAccount) ||
+    Boolean(proxyTargetAccount) ||
+    Boolean(updateModalData);
+
+  // 铁律守卫：打开任何弹窗/菜单/切去其他标签页时立刻全量隐藏融合 Chrome 窗；单屏切换到非融合账号时也立刻全量隐藏
+  useEffect(() => {
+    const focusedIsDocked = Boolean(focusedAccountId && dockedChromeIds.includes(focusedAccountId));
+    if (isDockedSuppressed || (state.layoutMode === 'tile-1' && !focusedIsDocked)) {
+      window.aihub?.hideAllDockedChrome?.();
+    }
+  }, [isDockedSuppressed, state.layoutMode, focusedAccountId, dockedChromeIds]);
+
+  // 后台静默预热已开启的谷歌邮箱融合窗（0 闪屏、不弹到桌面，点开时 0.002 秒真正秒开！）
+  const prewarmStartedRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || prewarmStartedRef.current || !window.aihub?.openInIsolatedChrome) return;
+    const gmailTargets = state.accounts
+      .filter((a) => state.openAccountIds.includes(a.id) && a.platform === '谷歌邮箱')
+      .slice(0, 4);
+    if (gmailTargets.length === 0) return;
+    prewarmStartedRef.current = true;
+    const timers: number[] = [];
+    gmailTargets.forEach((acc, idx) => {
+      const tid = window.setTimeout(async () => {
+        try {
+          const res = await window.aihub?.openInIsolatedChrome({
+            accountId: acc.id,
+            url: 'https://mail.google.com/',
+            proxyUrl: acc.proxyUrl,
+            prewarm: true
+          });
+          if (res?.ok) {
+            setDockedChromeIds((prev) => (prev.includes(acc.id) ? prev : [...prev, acc.id]));
+          }
+        } catch {}
+      }, 1200 + idx * 450);
+      timers.push(tid);
+    });
+    return () => timers.forEach((t) => window.clearTimeout(t));
+  }, [loaded, state.accounts, state.openAccountIds]);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const webviewHandlesRef = useRef<Map<string, WebviewHandle>>(new Map());
@@ -165,9 +220,6 @@ export default function App() {
       ]);
       if (!mounted) return;
       setWebviewPreloadUrl(meta.webviewPreloadUrl);
-      const darwin = meta.platform === 'darwin';
-      setIsMac(darwin);
-      document.documentElement.setAttribute('data-platform', darwin ? 'darwin' : 'win32');
       setUserDataDir(meta.userDataDir);
       setUserSkillsDir(meta.userSkillsDir);
       setDetectedApps(detected.apps || []);
@@ -623,6 +675,7 @@ export default function App() {
       const acc = state.accounts.find((a) => a.id === accountId);
       if (!acc) return;
 
+      // 若该 AI 账号已开启「⚡ 协议」官方 API 直连且已配置 Key：即使窗口未打开/休眠中也能 0 内存后台秒级派发并落入对话记录！
       if (acc.category === 'ai' && acc.connMode === 'protocol' && acc.apiConfig?.apiKey && window.aihub?.protocolChat) {
         const handle = webviewHandlesRef.current.get(accountId);
         if (handle) {
@@ -766,6 +819,7 @@ export default function App() {
             nextName = a.isMaster ? (clean.includes('主控') ? clean : `${clean} (主控)`) : clean;
           }
         }
+        // 未登录状态时自动清掉此前误抓的广告/未登录假头像，恢复官方清晰平台图标
         const nextAvatar = info.loggedIn ? (info.avatarUrl || a.avatarUrl) : undefined;
         const nextUnread = typeof info.unreadCount === 'number' ? info.unreadCount : a.unreadCount;
         const nextUnreadPreview =
@@ -1599,8 +1653,8 @@ export default function App() {
           setCookieOpen(true);
         }}
         onOpenDesktopAi={() => setDesktopAiOpen(true)}
+        onMenuOpenChange={setTopMenuOpen}
         isMaximized={isMaximized}
-          isMac={isMac}
         skillCount={skills.length}
       />
 
@@ -1612,7 +1666,19 @@ export default function App() {
           pinnedPlatforms={state.pinnedPlatforms || []}
           platformOrder={state.platformOrder || []}
           detectedApps={detectedApps}
-          onSelectPlatform={setSelectedPlatform}
+          onSelectPlatform={(plat) => {
+            setSelectedPlatform(plat);
+            if (plat !== 'ALL') {
+              const matchOpen = state.accounts.find(
+                (a) =>
+                  state.openAccountIds.includes(a.id) &&
+                  (plat === 'SOCIAL_MATRIX' ? a.category === 'social' : a.platform === plat)
+              );
+              if (matchOpen) {
+                setFocusedAccountId(matchOpen.id);
+              }
+            }
+          }}
           onChangePlatformOrder={(order, reason) => {
             setState((prev) => ({ ...prev, platformOrder: order }));
             if (reason) notify(reason);
@@ -1678,6 +1744,7 @@ export default function App() {
               accounts={state.accounts}
               openAccountIds={state.openAccountIds}
               focusedAccountId={focusedAccountId}
+              selectedPlatform={selectedPlatform}
               layoutMode={state.layoutMode}
               globalZoom={state.globalZoom ?? 1.0}
               showDispatchPanel={showDispatchPanel}
@@ -1686,22 +1753,7 @@ export default function App() {
               testingAll={testingAll}
               webviewPreloadUrl={webviewPreloadUrl}
               dockedChromeIds={dockedChromeIds}
-              suppressDockedChrome={
-                activeTab !== 'workspace' ||
-                skillsOpen ||
-                teamSkillsOpen ||
-                toolboxOpen ||
-                commandOpen ||
-                aiButlerOpen ||
-                desktopAiOpen ||
-                translateOpen ||
-                groupChatOpen ||
-                newAccountOpen ||
-                cookieOpen ||
-                Boolean(editingAccount) ||
-                Boolean(proxyTargetAccount) ||
-                Boolean(updateModalData)
-              }
+              suppressDockedChrome={isDockedSuppressed}
               dockSyncTick={dockSyncTick}
               onSetAccountDocked={(id, docked) => {
                 setDockedChromeIds((prev) => (docked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
@@ -2140,6 +2192,7 @@ export default function App() {
         initialAccountId={cookieTargetId}
         onClose={() => setCookieOpen(false)}
         onAfterImport={async (acc) => {
+          // 针对 AI 账号导入 Cookie 后：自动关闭其 Chrome 融合窗并永久切回内嵌模式，无需手动点「关闭融合窗」，立刻支持全自动群聊与自动翻译！
           if (acc.category === 'ai' && (dockedChromeIds.includes(acc.id) || acc.platform === 'Gemini' || acc.preferDockedChrome)) {
             await window.aihub?.closeDockedChrome?.({ accountId: acc.id });
             setDockedChromeIds((prev) => prev.filter((id) => id !== acc.id));

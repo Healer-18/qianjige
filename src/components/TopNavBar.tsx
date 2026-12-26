@@ -32,8 +32,8 @@ interface Props {
   onOpenTranslate: () => void;
   onOpenCookie: () => void;
   onOpenDesktopAi: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
   isMaximized: boolean;
-  isMac?: boolean;
   skillCount: number;
 }
 
@@ -64,12 +64,16 @@ export const TopNavBar: React.FC<Props> = ({
   onOpenTranslate,
   onOpenCookie,
   onOpenDesktopAi,
+  onMenuOpenChange,
   isMaximized,
-  isMac,
   skillCount
 }) => {
   const [themeOpen, setThemeOpen] = useState(false);
-  const closeMenus = () => setThemeOpen(false);
+  const updateThemeOpen = (next: boolean) => {
+    setThemeOpen(next);
+    onMenuOpenChange?.(next);
+  };
+  const closeMenus = () => updateThemeOpen(false);
 
   return (
     <header className="top-nav">
@@ -157,7 +161,7 @@ export const TopNavBar: React.FC<Props> = ({
           <button
             className={`icon-pill ${themeOpen ? 'active' : ''}`}
             style={{ padding: '4px 7px' }}
-            onClick={() => setThemeOpen((v) => !v)}
+            onClick={() => updateThemeOpen(!themeOpen)}
             title="主题切换（默认跟随 Windows 系统深浅色）"
           >
             {theme === 'system' ? (
@@ -225,7 +229,7 @@ export const TopNavBar: React.FC<Props> = ({
           )}
         </div>
 
-        {!isMac && (<div className="win-controls">
+        <div className="win-controls">
           <button className="win-btn" onClick={() => window.aihub?.windowControl('minimize')} title="最小化">
             <Minus size={14} />
           </button>
@@ -234,7 +238,8 @@ export const TopNavBar: React.FC<Props> = ({
           </button>
           <button className="win-btn close" onClick={() => window.aihub?.windowControl('close')} title="关闭">
             <X size={14} />
-          </button></div>)}
+          </button>
+        </div>
       </div>
     </header>
   );

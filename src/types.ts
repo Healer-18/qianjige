@@ -282,8 +282,6 @@ export interface AihubBridge {
     userSkillsDir: string;
     webviewPreloadUrl: string;
     version: string;
-    platform?: string;
-    arch?: string;
   }>;
   loadState: () => Promise<PersistedAppState | null>;
   saveState: (payload: PersistedAppState) => Promise<{ ok: boolean; savedAt: number }>;
@@ -328,6 +326,8 @@ export interface AihubBridge {
     accountId: string;
     url: string;
     proxyUrl?: string;
+    prewarm?: boolean;
+    force?: boolean;
     bounds?: { left?: number; top?: number; x?: number; y?: number; width: number; height: number };
   }) => Promise<{
     ok: boolean;
@@ -336,6 +336,7 @@ export interface AihubBridge {
     docked?: boolean;
     reused?: boolean;
     pending?: boolean;
+    prewarmed?: boolean;
     fallback?: boolean;
     error?: string;
   }>;

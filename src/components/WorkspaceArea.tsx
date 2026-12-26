@@ -66,6 +66,7 @@ interface Props {
   accounts: AccountItem[];
   openAccountIds: string[];
   focusedAccountId: string | null;
+  selectedPlatform?: string;
   layoutMode: LayoutMode;
   globalZoom: number;
   showDispatchPanel: boolean;
@@ -864,10 +865,12 @@ interface SingleWindowProps {
   focused: boolean;
   hidden?: boolean;
   isFloating: boolean;
+  isMultiTile?: boolean;
   isDockedChrome?: boolean;
   suppressDockedChrome?: boolean;
   dockSyncTick?: number;
   onSetDockedChrome?: (docked: boolean) => void;
+  onOpenInSingle?: () => void;
   zoom: number;
   autoChinese: boolean;
   rect: CardRect;
@@ -894,10 +897,12 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   focused,
   hidden,
   isFloating,
+  isMultiTile,
   isDockedChrome,
   suppressDockedChrome,
   dockSyncTick,
   onSetDockedChrome,
+  onOpenInSingle,
   zoom,
   autoChinese,
   rect,
@@ -939,6 +944,21 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     if (!el) return undefined;
     const r = el.getBoundingClientRect();
     if (r.width < 120 || r.height < 120) return undefined;
+    // 多屏滚动容器裁切检测：如果卡片已滚出可视区域则自动隐藏，绝不漂出工作区挡住顶部或底部菜单
+    const grid = el.closest('.workspace-grid');
+    if (grid) {
+      const gr = grid.getBoundingClientRect();
+      if (r.bottom <= gr.top + 40 || r.top >= gr.bottom - 40) return undefined;
+      const top = Math.max(r.top, gr.top);
+      const bottom = Math.min(r.bottom, gr.bottom);
+      if (bottom - top < 120) return undefined;
+      return {
+        left: Math.round(r.left),
+        top: Math.round(top),
+        width: Math.round(r.width),
+        height: Math.round(bottom - top)
+      };
+    }
     return {
       left: Math.round(r.left),
       top: Math.round(r.top),
@@ -948,7 +968,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   }, []);
 
   const launchDockedChrome = useCallback(
-    async (overrideUrl?: string, silent = false) => {
+    async (overrideUrl?: string, silent = false, force = false) => {
       setManualOptOut(false);
       const target =
         overrideUrl ||
@@ -962,7 +982,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         accountId: account.id,
         url: target,
         proxyUrl: account.proxyUrl,
-        bounds
+        bounds,
+        force
       });
       if (res?.ok) {
         onSetDockedChrome?.(true);
@@ -976,33 +997,31 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     [account.id, account.name, account.platform, account.proxyUrl, account.url, urlInput, measureDockBounds, onSetDockedChrome, onNotify]
   );
 
-  // 自动一次到位融合：谷歌邮箱 / Gemini / 已启用融合模式的账号 / 刚跳转到 accounts.google.com 时（用户输邮箱之前），立刻切换无边框融合，绝不重弹
+  // 零延迟自动一次到位融合：谷歌邮箱 / Gemini / 已启用融合模式的账号 / 刚跳转到 accounts.google.com 时立刻秒开贴合
   useEffect(() => {
     if (isProtocolMode || isDockedChrome || hidden || suppressDockedChrome || manualOptOut || autoTriggeredRef.current) return;
     const isGoogleAuthPage = /accounts\.google\.com/i.test(urlInput);
     const shouldAutoFuse = isDirectGooglePlatform || Boolean(account.preferDockedChrome) || isGoogleAuthPage;
     if (!shouldAutoFuse) return;
     autoTriggeredRef.current = true;
-    const timer = setTimeout(() => {
-      if (isGoogleAuthPage && !isDirectGooglePlatform) {
-        onNotify?.(`检测到需要 Google 登录，已一步到位切换正版 Chrome 无边框融合（直接登录即可，无需输两次）`);
-      }
-      launchDockedChrome(isGoogleAuthPage ? account.url : undefined, !isGoogleAuthPage);
-    }, 80);
-    return () => clearTimeout(timer);
+    if (isGoogleAuthPage && !isDirectGooglePlatform) {
+      onNotify?.(`检测到需要 Google 登录，已一步到位切换正版 Chrome 无边框融合（直接登录即可，无需输两次）`);
+    }
+    launchDockedChrome(isGoogleAuthPage ? account.url : undefined, !isGoogleAuthPage);
   }, [isDockedChrome, hidden, suppressDockedChrome, manualOptOut, isDirectGooglePlatform, account.preferDockedChrome, account.name, account.url, urlInput, launchDockedChrome, onNotify]);
 
-  // 自动联动停靠融合窗口的坐标与显隐：切去其他账号/办公室/群聊/打开弹窗时自动隐藏，切回时自动严丝合缝贴回工作区！
+  // 自动联动停靠融合窗口的坐标与显隐：单屏/多屏均严丝合缝贴合进对应卡片，滚出视口/切号/开弹窗/开菜单秒隐！
   useEffect(() => {
     if (!isDockedChrome || !window.aihub?.syncDockedChrome) return;
     const syncNow = () => {
-      const shouldShow = !hidden && !suppressDockedChrome;
-      const bounds = shouldShow ? measureDockBounds() : undefined;
+      const rawShow = !hidden && !suppressDockedChrome;
+      const bounds = rawShow ? measureDockBounds() : undefined;
+      const shouldShow = rawShow && Boolean(bounds);
       window.aihub?.syncDockedChrome?.({
         accountId: account.id,
         visible: shouldShow,
         bounds,
-        activate: shouldShow && focused
+        activate: shouldShow && focused && !isMultiTile
       });
     };
     syncNow();
@@ -1010,8 +1029,19 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => syncNow());
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [isDockedChrome, hidden, suppressDockedChrome, focused, dockSyncTick, rect.x, rect.y, rect.width, rect.height, account.id, measureDockBounds]);
+    return () => {
+      ro.disconnect();
+    };
+  }, [isDockedChrome, hidden, suppressDockedChrome, focused, isMultiTile, dockSyncTick, rect.x, rect.y, rect.width, rect.height, account.id, measureDockBounds]);
+
+  // 卡片卸载时（例如关闭或休眠该账号）确保立即隐藏该账号对应的融合 Chrome 窗
+  useEffect(() => {
+    return () => {
+      if (isDockedChrome) {
+        window.aihub?.syncDockedChrome?.({ accountId: account.id, visible: false, activate: false });
+      }
+    };
+  }, [isDockedChrome, account.id]);
   const [subpageUrl, setSubpageUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [domReady, setDomReady] = useState(false);
@@ -1479,21 +1509,29 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
               flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: 12,
-              padding: 24,
+              gap: isMultiTile ? 8 : 12,
+              padding: isMultiTile ? 14 : 24,
               textAlign: 'center',
+              overflow: 'hidden',
               zIndex: 25
             }}
           >
-            <AppWindow size={36} color="#16a34a" />
-            <div style={{ fontSize: 15, fontWeight: 800 }}>
-              {isDockedChrome ? '正版 Chrome 独立隔离窗口已融合停靠在此区域' : '正在一步到位无边框融合正版 Chrome...'}
+            <AppWindow size={isMultiTile ? 24 : 36} color="#16a34a" style={{ flexShrink: 0 }} />
+            <div style={{ fontSize: isMultiTile ? 13 : 15, fontWeight: 800, lineHeight: 1.35 }}>
+              {isDockedChrome ? '正版 Chrome 独立隔离窗口已融合停靠在此区域' : '正在极速融合正版 Chrome 独立隔离窗...'}
             </div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', maxWidth: 420, lineHeight: 1.65 }}>
-              已为「{account.name}」启用专属正版 Chrome 资料目录并自动对齐工作区；切换其他账号、打开弹窗或最小化千机阁时会自动隐藏，切回本号自动现身。
+            <div
+              style={{
+                fontSize: isMultiTile ? 11.5 : 12,
+                color: 'var(--text-secondary)',
+                maxWidth: 420,
+                lineHeight: 1.55
+              }}
+            >
+              已为「{account.name}」启用专属正版 Chrome 资料目录并焊死对齐；切号、打开菜单或弹窗时自动秒隐，切回即现。
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-primary btn-sm" onClick={() => launchDockedChrome()}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button className="btn btn-primary btn-sm" onClick={() => launchDockedChrome(undefined, false, true)}>
                 重新对齐贴合
               </button>
               <button
@@ -1676,6 +1714,7 @@ export const WorkspaceArea: React.FC<Props> = ({
   accounts,
   openAccountIds,
   focusedAccountId,
+  selectedPlatform,
   layoutMode,
   globalZoom,
   showDispatchPanel,
@@ -1714,11 +1753,21 @@ export const WorkspaceArea: React.FC<Props> = ({
   const [rects, setRects] = useState<Record<string, CardRect>>({});
   const [openDrop, setOpenDrop] = useState<'none' | 'arrange' | 'multi'>('none');
   const [autoChinese, setAutoChinese] = useState(true);
+  const [multiScope, setMultiScope] = useState<'platform' | 'all'>('platform');
+  const [gridScrollTick, setGridScrollTick] = useState(0);
+  const scrollRafRef = useRef<number | null>(null);
   const topZRef = useRef(10);
 
-  const openAccounts = openAccountIds
-    .map((id) => accounts.find((a) => a.id === id))
-    .filter((a): a is AccountItem => Boolean(a));
+  // 打开工作台下拉菜单（单屏/多屏、100%缩放等）时立即隐藏所有融合 Chrome 窗，彻底杜绝遮挡下拉菜单
+  useEffect(() => {
+    if (openDrop !== 'none') {
+      window.aihub?.hideAllDockedChrome?.();
+    }
+  }, [openDrop]);
+
+  // 按账号列表顺序排列已打开窗口（确保 1/2/3/4 号在多屏里始终整齐顺序排列）
+  const openSet = new Set(openAccountIds);
+  const openAccounts = accounts.filter((a) => openSet.has(a.id));
 
   const focusedAccount = accounts.find((a) => a.id === focusedAccountId);
 
@@ -1742,25 +1791,58 @@ export const WorkspaceArea: React.FC<Props> = ({
   };
 
   const isFloating = layoutMode === 'free';
+  const isMultiTile = layoutMode !== 'tile-1' && layoutMode !== 'free';
   const activeSingleId =
     openAccounts.find((a) => a.id === focusedAccountId)?.id || openAccounts[openAccounts.length - 1]?.id || null;
 
+  // 多屏模式下默认仅展示当前选中平台（避免把 17 个其他平台窗口全部挤在一起导致画面压扁错乱），并支持一键切回「全部窗口」
+  const platformFilteredOpen = openAccounts.filter((a) => {
+    if (!selectedPlatform || selectedPlatform === 'ALL') return true;
+    if (selectedPlatform === 'SOCIAL_MATRIX') return a.category === 'social';
+    return a.platform === selectedPlatform;
+  });
+  const effectiveMultiAccounts =
+    isMultiTile && multiScope === 'platform' && platformFilteredOpen.length > 0 ? platformFilteredOpen : openAccounts;
+  const visibleIdSet = new Set(
+    layoutMode === 'tile-1'
+      ? activeSingleId
+        ? [activeSingleId]
+        : []
+      : isMultiTile
+        ? effectiveMultiAccounts.map((a) => a.id)
+        : openAccounts.map((a) => a.id)
+  );
+
   const getSmartGridStyle = (): React.CSSProperties | undefined => {
     if (isFloating) return undefined;
-    const count = openAccounts.length;
-    if (layoutMode === 'tile-1' || count <= 1) return { gridTemplateColumns: '1fr', gridTemplateRows: '1fr' };
+    const count = visibleIdSet.size;
+    if (layoutMode === 'tile-1' || count <= 1) {
+      return { gridTemplateColumns: '1fr', gridTemplateRows: '1fr', overflowY: 'hidden' };
+    }
     if (layoutMode === 'tile-2') {
-      const rows = Math.ceil(count / 2);
-      return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+      if (count <= 2) {
+        return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: '1fr', overflowY: 'hidden' };
+      }
+      if (count <= 4) {
+        return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: 'repeat(2, minmax(0, 1fr))', overflowY: 'hidden' };
+      }
+      return { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridAutoRows: 'minmax(420px, 1fr)', overflowY: 'auto' };
     }
     if (layoutMode === 'tile-3') {
       const cols = Math.min(3, count);
-      const rows = Math.ceil(count / cols);
-      return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+      if (count <= 3) {
+        return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: '1fr', overflowY: 'hidden' };
+      }
+      if (count <= 6) {
+        return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: 'repeat(2, minmax(0, 1fr))', overflowY: 'hidden' };
+      }
+      return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridAutoRows: 'minmax(400px, 1fr)', overflowY: 'auto' };
     }
     const cols = Math.min(2, count);
-    const rows = Math.ceil(count / cols);
-    return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` };
+    if (count <= 4) {
+      return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: 'repeat(2, minmax(0, 1fr))', overflowY: 'hidden' };
+    }
+    return { gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridAutoRows: 'minmax(380px, 1fr)', overflowY: 'auto' };
   };
 
   return (
@@ -1919,6 +2001,26 @@ export const WorkspaceArea: React.FC<Props> = ({
           <button className="btn btn-sm" style={{ padding: '3px 7px', fontSize: 11 }} onClick={onTestAllAccounts} disabled={testingAll} title="一键全员并发测 IP">
             <Wifi size={11} color="#2563eb" /> {testingAll ? '测速' : '测IP'}
           </button>
+
+          {/* 多屏时快捷切换：仅平铺当前平台 / 平铺全部已开窗口 */}
+          {isMultiTile && platformFilteredOpen.length > 0 && platformFilteredOpen.length < openAccounts.length && (
+            <button
+              className="btn btn-sm"
+              style={{
+                padding: '3px 7px',
+                fontSize: 11,
+                background: multiScope === 'platform' ? 'var(--accent-soft)' : undefined,
+                color: multiScope === 'platform' ? 'var(--accent)' : undefined,
+                borderColor: multiScope === 'platform' ? 'var(--accent)' : undefined
+              }}
+              onClick={() => setMultiScope((s) => (s === 'platform' ? 'all' : 'platform'))}
+              title="点击切换多屏显示范围：仅看当前平台同屏对比，或查看全部已开窗口（可滚轮上下翻看，不压扁）"
+            >
+              {multiScope === 'platform'
+                ? `仅当前平台 (${platformFilteredOpen.length})`
+                : `全部窗口 (${openAccounts.length})`}
+            </button>
+          )}
 
           {/* 排列窗口下拉 */}
           <div style={{ position: 'relative' }}>
@@ -2121,19 +2223,34 @@ export const WorkspaceArea: React.FC<Props> = ({
           </div>
         </div>
       ) : (
-        <div className={isFloating ? 'workspace-free' : 'workspace-grid'} style={getSmartGridStyle()}>
+        <div
+          className={isFloating ? 'workspace-free' : 'workspace-grid'}
+          style={getSmartGridStyle()}
+          onScroll={() => {
+            if (scrollRafRef.current) return;
+            scrollRafRef.current = requestAnimationFrame(() => {
+              scrollRafRef.current = null;
+              setGridScrollTick((t) => t + 1);
+            });
+          }}
+        >
           {openAccounts.map((acc, idx) => (
             <IsolatedBrowserCard
               key={acc.id}
               account={acc}
               index={idx}
               focused={focusedAccountId === acc.id}
-              hidden={layoutMode === 'tile-1' && acc.id !== activeSingleId}
+              hidden={!isFloating && !visibleIdSet.has(acc.id)}
               isFloating={isFloating}
+              isMultiTile={isMultiTile}
               isDockedChrome={dockedChromeIds.includes(acc.id)}
-              suppressDockedChrome={suppressDockedChrome || openDrop !== 'none'}
-              dockSyncTick={dockSyncTick}
+              suppressDockedChrome={suppressDockedChrome || openDrop !== 'none' || isFloating}
+              dockSyncTick={(dockSyncTick || 0) + gridScrollTick}
               onSetDockedChrome={(docked) => onSetAccountDocked?.(acc.id, docked)}
+              onOpenInSingle={() => {
+                onFocusAccount(acc.id);
+                onChangeLayout('tile-1');
+              }}
               zoom={acc.zoomFactor ?? globalZoom}
               autoChinese={autoChinese}
               rect={getRect(acc.id, idx)}
