@@ -57,7 +57,7 @@ jobs:
             release/*.zip
 
   build-win:
-    name: 编译打包 Windows 独立安装包 (.exe)
+    name: 编译打包 Windows 安装包与便携压缩包 (.exe / .zip)
     runs-on: windows-latest
     steps:
       - name: 拉取千机阁代码
@@ -74,17 +74,18 @@ jobs:
       - name: 下载 Windows 64位 sing-box 代理内核
         run: npm run setup:singbox
 
-      - name: 编译前端并生成 Windows 安装包与便携版
+      - name: 编译前端并生成 Windows 安装包、便携版与免安装压缩包
         run: |
           npm run build
-          npx electron-builder --win nsis portable --x64 --publish never
+          npx electron-builder --win nsis portable zip --x64 --publish never
 
-      - name: 上传 Windows 安装包产物
+      - name: 上传 Windows 安装包与压缩包产物
         uses: actions/upload-artifact@v4
         with:
           name: qianjige-windows-dist
           path: |
             release/*.exe
+            release/*.zip
 
   publish-release:
     name: 自动发布到 GitHub Release（触发全网用户自动更新弹窗）

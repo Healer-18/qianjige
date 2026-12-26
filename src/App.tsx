@@ -1610,8 +1610,13 @@ export default function App() {
           openAccountIds={state.openAccountIds}
           selectedPlatform={selectedPlatform}
           pinnedPlatforms={state.pinnedPlatforms || []}
+          platformOrder={state.platformOrder || []}
           detectedApps={detectedApps}
           onSelectPlatform={setSelectedPlatform}
+          onChangePlatformOrder={(order, reason) => {
+            setState((prev) => ({ ...prev, platformOrder: order }));
+            if (reason) notify(reason);
+          }}
           onOpenNewAccount={() => setNewAccountOpen(true)}
           onLaunchApp={async (app) => {
             const res = await window.aihub?.launchApp({ execPath: app.execPath });
@@ -1637,6 +1642,18 @@ export default function App() {
           onEditAccount={(acc) => setEditingAccount(acc)}
           onConfigureProxy={(acc) => setProxyTargetAccount(acc)}
           onPinPlatformToRail={pinPlatformToRail}
+          onReorderAccounts={(draggedId, targetId, insertAfter) => {
+            setState((prev) => {
+              const list = [...prev.accounts];
+              const fromIdx = list.findIndex((a) => a.id === draggedId);
+              if (fromIdx === -1) return prev;
+              const [moved] = list.splice(fromIdx, 1);
+              const toIdx = list.findIndex((a) => a.id === targetId);
+              if (toIdx === -1) return prev;
+              list.splice(insertAfter ? toIdx + 1 : toIdx, 0, moved);
+              return { ...prev, accounts: list };
+            });
+          }}
           onDeleteAccount={(id) => {
             setState((prev) => ({
               ...prev,

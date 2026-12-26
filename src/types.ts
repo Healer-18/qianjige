@@ -213,6 +213,7 @@ export interface PersistedAppState {
   approvals: ApprovalItem[];
   extraSkillDirs: string[];
   pinnedPlatforms?: string[];
+  platformOrder?: string[];
   ignoredUpdateVersion?: string;
   canvasNodes: CanvasNode[];
   canvasEdges: CanvasEdge[];

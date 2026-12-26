@@ -29,6 +29,7 @@ interface Props {
   onEditAccount?: (acc: AccountItem) => void;
   onConfigureProxy?: (acc: AccountItem) => void;
   onPinPlatformToRail?: (platformName: string) => void;
+  onReorderAccounts?: (draggedId: string, targetId: string, insertAfter: boolean) => void;
   onDeleteAccount: (id: string) => void;
   onOpenCookieFor: (id: string) => void;
   onTestSingleAccount: (id: string) => void;
@@ -50,6 +51,7 @@ export const AccountSidebar: React.FC<Props> = ({
   onEditAccount,
   onConfigureProxy,
   onPinPlatformToRail,
+  onReorderAccounts,
   onDeleteAccount,
   onOpenCookieFor,
   onTestSingleAccount,
@@ -60,6 +62,8 @@ export const AccountSidebar: React.FC<Props> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'idle'>('all');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
+  const [dragAccId, setDragAccId] = useState<string | null>(null);
+  const [dropAccHint, setDropAccHint] = useState<{ id: string; pos: 'before' | 'after' } | null>(null);
 
   const platformAccounts = useMemo(() => {
     if (selectedPlatform === 'ALL') return accounts;
@@ -198,12 +202,51 @@ export const AccountSidebar: React.FC<Props> = ({
           const isOpen = openAccountIds.includes(acc.id);
           const isFocused = focusedAccountId === acc.id;
           const isHovered = hoveredId === acc.id;
+          const isDraggingCard = dragAccId === acc.id;
+          const isDropBefore = dropAccHint?.id === acc.id && dropAccHint.pos === 'before' && dragAccId !== acc.id;
+          const isDropAfter = dropAccHint?.id === acc.id && dropAccHint.pos === 'after' && dragAccId !== acc.id;
 
           return (
             <div
               key={acc.id}
+              draggable={Boolean(onReorderAccounts)}
               className={`account-card ${isOpen ? 'open' : ''}`}
-              style={isFocused ? { borderColor: 'var(--accent)' } : undefined}
+              style={{
+                ...(isFocused ? { borderColor: 'var(--accent)' } : {}),
+                ...(isDraggingCard ? { opacity: 0.4 } : {}),
+                ...(isDropBefore ? { boxShadow: '0 -3px 0 0 var(--accent)' } : {}),
+                ...(isDropAfter ? { boxShadow: '0 3px 0 0 var(--accent)' } : {})
+              }}
+              onDragStart={(e) => {
+                if (!onReorderAccounts) return;
+                setDragAccId(acc.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', acc.id);
+              }}
+              onDragOver={(e) => {
+                if (!dragAccId || dragAccId === acc.id || !onReorderAccounts) return;
+                e.preventDefault();
+                const r = e.currentTarget.getBoundingClientRect();
+                const pos: 'before' | 'after' = e.clientY < r.top + r.height / 2 ? 'before' : 'after';
+                if (dropAccHint?.id !== acc.id || dropAccHint.pos !== pos) {
+                  setDropAccHint({ id: acc.id, pos });
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const src = dragAccId || e.dataTransfer.getData('text/plain');
+                if (src && src !== acc.id && onReorderAccounts) {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const after = e.clientY >= r.top + r.height / 2;
+                  onReorderAccounts(src, acc.id, after);
+                }
+                setDragAccId(null);
+                setDropAccHint(null);
+              }}
+              onDragEnd={() => {
+                setDragAccId(null);
+                setDropAccHint(null);
+              }}
               onClick={() => onSelectAccount(acc.id)}
               onMouseEnter={() => setHoveredId(acc.id)}
               onMouseLeave={() => setHoveredId(null)}
@@ -265,7 +308,7 @@ export const AccountSidebar: React.FC<Props> = ({
                       fallbackColor={acc.color}
                     />
                   )}
-                  {acc.unreadCount && acc.unreadCount > 0 ? (
+                  {(acc.unreadCount || 0) > 0 ? (
                     <span
                       title={`有 ${acc.unreadCount} 条未读聊天消息`}
                       style={{
@@ -288,7 +331,7 @@ export const AccountSidebar: React.FC<Props> = ({
                         zIndex: 3
                       }}
                     >
-                      {acc.unreadCount > 99 ? '99+' : acc.unreadCount}
+                      {(acc.unreadCount || 0) > 99 ? '99+' : acc.unreadCount}
                     </span>
                   ) : isOpen ? (
                     <span
@@ -337,7 +380,7 @@ export const AccountSidebar: React.FC<Props> = ({
                       ⚡协议
                     </span>
                   )}
-                  {acc.unreadCount && acc.unreadCount > 0 && (
+                  {(acc.unreadCount || 0) > 0 && (
                     <span
                       style={{
                         marginLeft: 'auto',
@@ -351,7 +394,7 @@ export const AccountSidebar: React.FC<Props> = ({
                       }}
                       title={acc.unreadPreview || `有 ${acc.unreadCount} 条未读消息`}
                     >
-                      {acc.unreadCount > 99 ? '99+' : acc.unreadCount}条未读
+                      {(acc.unreadCount || 0) > 99 ? '99+' : acc.unreadCount}条未读
                     </span>
                   )}
                 </div>

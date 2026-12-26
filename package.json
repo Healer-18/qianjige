@@ -54,7 +54,8 @@
       "artifactName": "QianJiGe-Win-${version}-${arch}.${ext}",
       "target": [
         "nsis",
-        "portable"
+        "portable",
+        "zip"
       ]
     },
     "nsis": {

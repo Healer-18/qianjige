@@ -158,30 +158,8 @@ const partitionFingerprintMap = new Map();
 const configuredSessions = new WeakSet();
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const IS_MAC = process.platform === 'darwin';
-
-function resolveResourceDir(folderName) {
-  const packagedPath = process.resourcesPath ? path.join(process.resourcesPath, folderName) : '';
-  if (packagedPath && fs.existsSync(packagedPath)) return packagedPath;
-  return path.join(PROJECT_ROOT, folderName);
-}
-
-const BUILTIN_SKILLS_DIR = resolveResourceDir('skills');
-
-function resolveSingBoxBinPath() {
-  const binDir = resolveResourceDir('bin');
-  if (process.platform === 'darwin') {
-    const preferred = process.arch === 'arm64' ? 'sing-box-darwin-arm64' : 'sing-box-darwin-amd64';
-    const full = path.join(binDir, preferred);
-    if (fs.existsSync(full)) return full;
-    const alt = path.join(binDir, 'sing-box');
-    if (fs.existsSync(alt)) return alt;
-    return full;
-  }
-  return path.join(binDir, 'sing-box.exe');
-}
-
-const SINGBOX_BIN_PATH = resolveSingBoxBinPath();
+const BUILTIN_SKILLS_DIR = path.join(PROJECT_ROOT, 'skills');
+const SINGBOX_BIN_PATH = path.join(PROJECT_ROOT, 'bin', 'sing-box.exe');
 
 function getStateFilePath() {
   return path.join(app.getPath('userData'), 'aihub-studio-state.json');
@@ -203,9 +181,8 @@ function createWindow() {
     minWidth: 1120,
     minHeight: 700,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0d10' : '#f3efe6',
-    frame: IS_MAC ? true : false,
-    titleBarStyle: IS_MAC ? 'hiddenInset' : 'hidden',
-    ...(IS_MAC ? { trafficLightPosition: { x: 14, y: 14 } } : {}),
+    frame: false,
+    titleBarStyle: 'hidden',
     title: '千机阁 · 多 AI 独立隔离协作工作室',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
@@ -306,9 +283,8 @@ app.on('web-contents-created', (_event, contents) => {
       }
     });
 
-    const CLEAN_CHROME_UA = IS_MAC
-      ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-      : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const CLEAN_CHROME_UA =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     const AUTH_POPUP_RE =
       /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|stripe\.com|link\.com|link\.co|paypal\.com|checkout\.|connect\.|connector|authorize|consent|billing|wallet|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
     const AI_OPENER_RE = /muse\.ai|claude\.ai|chatgpt\.com|openai\.com|grok\.com|x\.ai|deepseek\.com|kimi\.|doubao\.com|tongyi\.aliyun\.com/i;
@@ -320,12 +296,12 @@ app.on('web-contents-created', (_event, contents) => {
         event.preventDefault();
       }
     };
-    // 彻底拦截抖音/小红书/B站等网页触发的私有协议探测（如 bitbrowser://、douyin://、snssdk://、adspower://），杜绝弹出系统「需要使用新应用以打开此链接」烦人弹窗！
+    // 彻底拦截抖音/小红书/B站等网页触发的私有协议探测（如 bitbrowser://、douyin://、snssdk://、adspower://），杜绝弹出 Windows「需要使用新应用以打开此链接」烦人弹窗！
     contents.on('will-navigate', (event, url) => blockUnknownProtocol(event, url));
     contents.on('will-redirect', (event, url) => blockUnknownProtocol(event, url));
     contents.on('will-frame-navigate', (event) => blockUnknownProtocol(event, event?.url));
 
-    contents.setWindowOpenHandler(({ url, features, disposition }) => {
+    contents.setWindowOpenHandler(({ url, frameName, features, disposition }) => {
       const targetUrl = (url || '').trim();
       if (targetUrl && !SAFE_WEB_PROTO_RE.test(targetUrl)) {
         return { action: 'deny' };
@@ -353,6 +329,7 @@ app.on('web-contents-created', (_event, contents) => {
       const isExplicitPopup = Boolean(features && /width=|height=|popup/i.test(features)) || disposition === 'new-window';
       const isAiConnectorPopup = AI_OPENER_RE.test(openerUrl) && (disposition === 'foreground-tab' || disposition === 'new-window');
 
+      // 所有登录/OAuth/Stripe Link 连接器/about:blank 弹窗：允许使用同一隔离分区弹出真实窗口，完整保留 window.opener 与回调通信
       if (isBlankPopup || isAuthUrl || isExplicitPopup || isAiConnectorPopup) {
         return {
           action: 'allow',
@@ -373,6 +350,7 @@ app.on('web-contents-created', (_event, contents) => {
         };
       }
 
+      // 普通信息流文章/视频外链：在当前浮窗内开子页，关闭立刻返回原列表不丢滚动条
       if (/^https?:\/\//i.test(targetUrl) && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('webview:open-subpage', {
           webContentsId: contents.id,
@@ -382,6 +360,7 @@ app.on('web-contents-created', (_event, contents) => {
       return { action: 'deny' };
     });
 
+    // 确保由登录弹窗新打开的窗口同样使用纯净 Chrome UA（绝不被 Google 风控拦截）
     contents.on('did-create-window', (childWin) => {
       try {
         childWin.webContents.setUserAgent(CLEAN_CHROME_UA);
@@ -631,6 +610,7 @@ function registerIpcHandlers() {
       existing.focus();
       return { ok: true };
     }
+    const childIcon = path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png');
     const child = new BrowserWindow({
       width: 1180,
       height: 760,
@@ -638,6 +618,7 @@ function registerIpcHandlers() {
       minHeight: 540,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0d10' : '#f3efe6',
       title: `千机阁 · ${title || tab}`,
+      icon: fs.existsSync(childIcon) ? childIcon : undefined,
       autoHideMenuBar: true,
       webPreferences: {
         preload: path.join(__dirname, 'preload.cjs'),
@@ -704,9 +685,7 @@ function registerIpcHandlers() {
     builtinSkillsDir: BUILTIN_SKILLS_DIR,
     userSkillsDir: getUserSkillsDir(),
     webviewPreloadUrl: pathToFileURL(path.join(__dirname, 'webview-preload.cjs')).toString(),
-    version: app.getVersion(),
-    platform: process.platform,
-    arch: process.arch
+    version: app.getVersion()
   }));
 
   // 持久化状态读写
@@ -756,17 +735,16 @@ function registerIpcHandlers() {
     return { ok: true, data: JSON.parse(raw), filePath: filePaths[0] };
   });
 
-  // 真实探测本机已开启监听的常见代理端口（兼容 ClashX / Clash Verge / Surge / V2rayU / Mihomo）
+  // 真实探测本机已开启监听的常见代理端口（绝不把没开的死端口加入代理池）
   ipcMain.handle('proxy:detectLocalPorts', async () => {
     const candidates = [
       { port: 7890, protocol: 'http', label: '本机已开代理 7890 (Clash/混合)' },
       { port: 7897, protocol: 'http', label: '本机已开代理 7897 (Clash Verge)' },
-      { port: 6152, protocol: 'http', label: '本机已开代理 6152 (Surge HTTP)' },
-      { port: 6153, protocol: 'socks5', label: '本机已开代理 6153 (Surge SOCKS5)' },
-      { port: 1087, protocol: 'http', label: '本机已开代理 1087 (V2rayU/Mac)' },
       { port: 7891, protocol: 'socks5', label: '本机已开代理 7891 (SOCKS5)' },
       { port: 10808, protocol: 'socks5', label: '本机已开代理 10808 (v2rayN)' },
-      { port: 1080, protocol: 'socks5', label: '本机已开代理 1080 (SOCKS5)' }
+      { port: 10809, protocol: 'http', label: '本机已开代理 10809 (v2rayN HTTP)' },
+      { port: 1080, protocol: 'socks5', label: '本机已开代理 1080 (SOCKS5)' },
+      { port: 20171, protocol: 'http', label: '本机已开代理 20171 (v2rayA)' }
     ];
     const results = await Promise.all(
       candidates.map(async (c) => ({ ...c, alive: await checkTcpPort('127.0.0.1', c.port, 350) }))
@@ -954,6 +932,7 @@ function registerIpcHandlers() {
           secure,
           httpOnly: Boolean(c.httpOnly)
         };
+        // __Host- 前缀 Cookie 按浏览器规范禁止携带 domain 字段
         if (!isHostPrefix && c.domain) {
           cookieObj.domain = c.domain;
         }
@@ -1032,68 +1011,12 @@ function registerIpcHandlers() {
     return { ok: true, dir: filePaths[0] };
   });
 
-  // 探测本机可一键唤起的常用工具（自动区分 macOS /Applications 与 Windows 路径）
+  // 探测本机可一键唤起的常用工具
   ipcMain.handle('launcher:detectApps', () => {
-    const homeDir = app.getPath('home');
-    const macAntigravitySkills = path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'skills');
-
-    if (IS_MAC) {
-      const candidates = [
-        {
-          id: 'antigravity',
-          name: 'Antigravity',
-          short: 'AG',
-          color: '#38bdf8',
-          paths: ['/Applications/Antigravity.app', path.join(homeDir, 'Applications', 'Antigravity.app')]
-        },
-        {
-          id: 'cursor',
-          name: 'Cursor',
-          short: 'CU',
-          color: '#a855f7',
-          paths: ['/Applications/Cursor.app', path.join(homeDir, 'Applications', 'Cursor.app')]
-        },
-        {
-          id: 'vscode',
-          name: 'VS Code',
-          short: 'VS',
-          color: '#3b82f6',
-          paths: ['/Applications/Visual Studio Code.app', path.join(homeDir, 'Applications', 'Visual Studio Code.app')]
-        },
-        {
-          id: 'chrome',
-          name: 'Chrome',
-          short: 'CH',
-          color: '#22c55e',
-          paths: ['/Applications/Google Chrome.app']
-        },
-        {
-          id: 'safari',
-          name: 'Safari',
-          short: 'SF',
-          color: '#0ea5e9',
-          paths: ['/Applications/Safari.app']
-        }
-      ];
-
-      return {
-        apps: candidates.map((item) => {
-          const found = item.paths.find((p) => fs.existsSync(p));
-          return {
-            id: item.id,
-            name: item.name,
-            short: item.short,
-            color: item.color,
-            execPath: found || '',
-            installed: Boolean(found)
-          };
-        }),
-        detectedSkillDirs: fs.existsSync(macAntigravitySkills) ? [macAntigravitySkills] : []
-      };
-    }
-
     const localAppData = process.env.LOCALAPPDATA || '';
     const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+    const userProfile = process.env.USERPROFILE || '';
+
     const candidates = [
       {
         id: 'antigravity',
@@ -1144,6 +1067,8 @@ function registerIpcHandlers() {
       }
     ];
 
+    const antigravityBuiltinSkills = path.join(userProfile, '.gemini', 'antigravity', 'builtin', 'skills');
+
     return {
       apps: candidates.map((item) => {
         const found = item.paths.find((p) => fs.existsSync(p));
@@ -1156,20 +1081,15 @@ function registerIpcHandlers() {
           installed: Boolean(found)
         };
       }),
-      detectedSkillDirs: fs.existsSync(macAntigravitySkills) ? [macAntigravitySkills] : []
+      detectedSkillDirs: fs.existsSync(antigravityBuiltinSkills) ? [antigravityBuiltinSkills] : []
     };
   });
 
   ipcMain.handle('launcher:launch', async (_e, { execPath }) => {
     if (!execPath || !fs.existsSync(execPath)) {
-      return { ok: false, error: '未找到该程序路径' };
+      return { ok: false, error: '未找到该程序路径，可在设置中手动指定' };
     }
     try {
-      if (IS_MAC) {
-        const child = spawn('open', ['-a', execPath], { detached: true, stdio: 'ignore' });
-        child.unref();
-        return { ok: true };
-      }
       const child = spawn(execPath, [], { detached: true, stdio: 'ignore' });
       child.unref();
       return { ok: true };
@@ -1192,7 +1112,7 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动无边框融合进千机阁右侧工作区
+  // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动停靠融合进千机阁右侧工作区
   ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl, bounds }) => {
     if (!chromeDockManager) {
       return { ok: false, error: '融合引擎尚未就绪' };
@@ -1263,6 +1183,7 @@ function registerIpcHandlers() {
           }))
         };
       } else {
+        // OpenAI 兼容协议（ChatGPT / DeepSeek / Grok / Kimi / 豆包 / 通义千问 / 任意兼容接口）
         endpoint = /\/chat\/completions$/i.test(cleanBase) ? cleanBase : `${cleanBase}/chat/completions`;
         headers['Authorization'] = `Bearer ${key}`;
         const fullMsgs = [];
@@ -1365,7 +1286,7 @@ function registerIpcHandlers() {
       new Promise((resolve) => {
         let settled = false;
         const req = net.request({ method: 'GET', url: targetUrl, session: session.defaultSession });
-        req.setHeader('User-Agent', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36');
+        req.setHeader('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36');
         const timer = setTimeout(() => {
           if (!settled) {
             settled = true;
@@ -1410,6 +1331,7 @@ function registerIpcHandlers() {
         req.end();
       });
 
+    // 1. 尝试抓首页 HTML 的 <title> 和 <link rel="icon">
     try {
       const res = await fetchViaSession(session.defaultSession, raw, 5500);
       if (res.status >= 200 && res.status < 400 && res.body) {
@@ -1424,13 +1346,15 @@ function registerIpcHandlers() {
           const hrefMatch = m[0].match(/href=["']([^"']+)["']/i);
           if (hrefMatch && hrefMatch[1]) {
             try {
-              iconCandidates.push(new URL(hrefMatch[1], origin).toString());
+              const abs = new URL(hrefMatch[1], origin).toString();
+              iconCandidates.push(abs);
             } catch {}
           }
         }
       }
     } catch {}
 
+    // 2. 依次兜底 /favicon.ico 与 Google 高清图标接口
     iconCandidates.push(`${origin}/favicon.ico`);
     iconCandidates.push(`https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(hostname)}`);
 
@@ -1483,30 +1407,30 @@ function registerIpcHandlers() {
     }
   });
 
-  // 响应用户主动点击：在桌面创建快捷启动方式（自动适配 macOS 与 Windows）
+  // 响应用户主动点击：在 Windows 桌面创建「千机阁」一键快捷方式（同时兼容独立 exe 免安装版与源码版）
   ipcMain.handle('system:createDesktopShortcut', () => {
     return new Promise((resolve) => {
       try {
         const desktopDir = app.getPath('desktop');
-        if (IS_MAC) {
-          const cmdPath = path.join(desktopDir, 'AIHUB工作室.command');
-          const script = `#!/bin/bash\ncd "${PROJECT_ROOT}"\n./启动-AIHUB工作室.command\n`;
-          fs.writeFileSync(cmdPath, script, 'utf8');
-          fs.chmodSync(cmdPath, 0o755);
-          resolve({ ok: true, lnkPath: cmdPath });
-          return;
-        }
-        const lnkPath = path.join(desktopDir, 'AIHUB工作室.lnk');
-        const targetVbs = path.join(PROJECT_ROOT, '无黑窗启动-AIHUB.vbs');
-        const iconPath = path.join(PROJECT_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+        const lnkPath = path.join(desktopDir, '千机阁.lnk');
+        const isStandaloneExe = path.basename(process.execPath).toLowerCase() !== 'electron.exe';
+        const customIco = path.join(PROJECT_ROOT, 'assets', 'qianji-logo.ico');
+        const iconPath = fs.existsSync(customIco) ? customIco : process.execPath;
+        const targetPath = isStandaloneExe
+          ? process.execPath
+          : 'wscript.exe';
+        const targetArgs = isStandaloneExe
+          ? ''
+          : `"${(fs.existsSync(path.join(PROJECT_ROOT, '无黑窗启动-千机阁.vbs')) ? path.join(PROJECT_ROOT, '无黑窗启动-千机阁.vbs') : path.join(PROJECT_ROOT, '无黑窗启动-AIHUB.vbs')).replace(/"/g, '""')}"`;
+        const workDir = isStandaloneExe ? path.dirname(process.execPath) : PROJECT_ROOT;
         const psScript = `
 $ws = New-Object -ComObject WScript.Shell;
 $s = $ws.CreateShortcut('${lnkPath.replace(/'/g, "''")}');
-$s.TargetPath = 'wscript.exe';
-$s.Arguments = '"${targetVbs.replace(/"/g, '""')}"';
-$s.WorkingDirectory = '${PROJECT_ROOT.replace(/'/g, "''")}';
+$s.TargetPath = '${targetPath.replace(/'/g, "''")}';
+$s.Arguments = '${targetArgs.replace(/'/g, "''")}';
+$s.WorkingDirectory = '${workDir.replace(/'/g, "''")}';
 $s.IconLocation = '${iconPath.replace(/'/g, "''")},0';
-$s.Description = 'AIHUB STUDIO 多号隔离工作台';
+$s.Description = '千机阁 · 多 AI 独立隔离协作工作室';
 $s.Save();
 `;
         const child = spawn('powershell.exe', ['-NoProfile', '-Command', psScript], { windowsHide: true });
@@ -1594,6 +1518,7 @@ $s.Save();
 
   // 自动抓取隔离账号的真实个人头像（支持走独立分区 Cookie/代理拉原图，也支持对 WebGL/视频/防盗链头像做像素级精准裁剪）
   ipcMain.handle('account:fetchAvatarDataUrl', async (_e, { partition, url, webContentsId, rect }) => {
+    // 方式 1：优先用该账号隔离分区直接拉取原始头像图片（自带登录 Cookie 与独立代理）
     if (url && /^https?:\/\//i.test(url)) {
       try {
         const ses = partition ? session.fromPartition(partition) : session.defaultSession;
@@ -1614,6 +1539,7 @@ $s.Save();
       } catch {}
     }
 
+    // 方式 2：终极兜底 — 按头像在 webview 里的精确坐标像素级高清裁剪（通吃 WebGL/Canvas/Video/严格防盗链）
     if (webContentsId && rect && rect.width >= 20 && rect.height >= 20) {
       try {
         const wc = webContents.fromId(webContentsId);
@@ -1669,10 +1595,11 @@ $s.Save();
       return '';
     };
 
+    // 1. 优先检查官方公开下载仓 GitHub Releases 最新版（纯安装包仓库，不含源码）
     try {
       const res = await fetchViaSession(
         session.defaultSession,
-        'https://api.github.com/repos/Healer-18/qianjige/releases/latest',
+        'https://api.github.com/repos/Healer-18/qianjige-release/releases/latest',
         9000
       );
       if ((res.status ?? res.statusCode) === 200) {
@@ -1680,7 +1607,7 @@ $s.Save();
         const latestVersion = String(rel.tag_name || rel.name || '').replace(/^v/i, '').trim();
         if (latestVersion) {
           const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
-          const releaseUrl = rel.html_url || 'https://github.com/Healer-18/qianjige/releases';
+          const releaseUrl = rel.html_url || 'https://github.com/Healer-18/qianjige-release/releases';
           const downloadUrl = pickAssetUrl(rel.assets) || releaseUrl;
           return {
             ok: true,
@@ -1699,10 +1626,11 @@ $s.Save();
       }
     } catch {}
 
+    // 2. 备用检查官方公开下载仓 version.json（当 GitHub API 匿名限流时自动兜底，同样支持进度条直连下载安装包）
     try {
       const res = await fetchViaSession(
         session.defaultSession,
-        `https://raw.githubusercontent.com/Healer-18/qianjige/main/version.json?t=${Date.now()}`,
+        `https://raw.githubusercontent.com/Healer-18/qianjige-release/main/version.json?t=${Date.now()}`,
         9000
       );
       if ((res.status ?? res.statusCode) === 200) {
@@ -1716,7 +1644,7 @@ $s.Save();
               ? process.arch === 'arm64'
                 ? dls.macArm64 || dls.mac || info.releaseUrl
                 : dls.macX64 || dls.mac || info.releaseUrl
-              : dls.win || info.releaseUrl;
+              : dls.win || dls.winZip || info.releaseUrl;
           return {
             ok: true,
             currentVersion,
@@ -1725,8 +1653,8 @@ $s.Save();
             title: info.title || `千机阁 v${latestVersion}`,
             notes: info.notes || '本次更新包含多项性能优化与功能升级。',
             publishedAt: info.publishedAt || '',
-            releaseUrl: info.releaseUrl || 'https://github.com/Healer-18/qianjige/releases',
-            downloadUrl: dl || 'https://github.com/Healer-18/qianjige/releases',
+            releaseUrl: info.releaseUrl || 'https://github.com/Healer-18/qianjige-release/releases',
+            downloadUrl: dl || 'https://github.com/Healer-18/qianjige-release/releases',
             platform: process.platform,
             arch: process.arch
           };
@@ -1739,8 +1667,8 @@ $s.Save();
       currentVersion,
       latestVersion: currentVersion,
       hasUpdate: false,
-      releaseUrl: 'https://github.com/Healer-18/qianjige/releases',
-      downloadUrl: 'https://github.com/Healer-18/qianjige/releases',
+      releaseUrl: 'https://github.com/Healer-18/qianjige-release/releases',
+      downloadUrl: 'https://github.com/Healer-18/qianjige-release/releases',
       platform: process.platform,
       arch: process.arch,
       offlineOrPrivate: true
@@ -1761,6 +1689,7 @@ $s.Save();
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, error: '无效的更新包下载地址' };
     }
+    // 如果只是网页发布页链接而非安装包直链，直接用系统浏览器打开
     if (!/\.(exe|dmg|zip|msi|pkg)(\?.*)?$/i.test(url)) {
       shell.openExternal(url);
       return { ok: true, openedBrowser: true };
@@ -1784,7 +1713,7 @@ $s.Save();
       }
 
       const totalBytes = Number(resp.headers.get('content-length') || 0);
-      const rawName = decodeURIComponent(path.basename(new URL(resp.url || url).pathname) || `qianjige-v${version || 'latest'}.dmg`);
+      const rawName = decodeURIComponent(path.basename(new URL(resp.url || url).pathname) || `qianjige-v${version || 'latest'}.exe`);
       const safeName = rawName.replace(/[<>:"/\\|?*]/g, '_');
       const updateDir = path.join(os.tmpdir(), 'qianjige-updates');
       fs.mkdirSync(updateDir, { recursive: true });
@@ -1830,6 +1759,7 @@ $s.Save();
         filePath: destPath
       });
 
+      // 下载完成：自动拉起安装程序完成更新
       if (process.platform === 'win32' && /\.exe$/i.test(destPath)) {
         const child = spawn(destPath, [], { detached: true, stdio: 'ignore' });
         child.unref();
