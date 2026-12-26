@@ -259,7 +259,8 @@ app.on('web-contents-created', (_event, contents) => {
       ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
       : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     const AUTH_POPUP_RE =
-      /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
+      /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|stripe\.com|link\.com|link\.co|paypal\.com|checkout\.|connect\.|connector|authorize|consent|billing|wallet|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
+    const AI_OPENER_RE = /muse\.ai|claude\.ai|chatgpt\.com|openai\.com|grok\.com|x\.ai|deepseek\.com|kimi\.|doubao\.com|tongyi\.aliyun\.com/i;
 
     contents.setWindowOpenHandler(({ url, features, disposition }) => {
       const targetUrl = (url || '').trim();
@@ -274,18 +275,26 @@ app.on('web-contents-created', (_event, contents) => {
         return { action: 'deny' };
       }
 
+      const openerUrl = (() => {
+        try {
+          return contents.getURL() || '';
+        } catch {
+          return '';
+        }
+      })();
       const isBlankPopup = !targetUrl || targetUrl === 'about:blank';
       const isAuthUrl = AUTH_POPUP_RE.test(targetUrl);
       const isExplicitPopup = Boolean(features && /width=|height=|popup/i.test(features)) || disposition === 'new-window';
+      const isAiConnectorPopup = AI_OPENER_RE.test(openerUrl) && (disposition === 'foreground-tab' || disposition === 'new-window');
 
-      if (isBlankPopup || isAuthUrl || isExplicitPopup) {
+      if (isBlankPopup || isAuthUrl || isExplicitPopup || isAiConnectorPopup) {
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
-            width: 540,
-            height: 700,
+            width: 640,
+            height: 780,
             autoHideMenuBar: true,
-            title: '千机阁 · 安全登录验证',
+            title: '千机阁 · 安全授权与连接窗口',
             icon: fs.existsSync(path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png'))
               ? path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png')
               : undefined,

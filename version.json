@@ -1,12 +1,12 @@
 {
-  "version": "2.0.4",
-  "title": "千机阁 v2.0.4 · 正版 Chrome 零延迟 GPU 直通融合引擎升级",
+  "version": "2.0.5",
+  "title": "千机阁 v2.0.5 · 修复 Muse 连接器与全平台安全弹窗被拦截问题",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.4 性能与体验升级\n\n- **正版 Chrome 融合窗 0 毫秒零延迟响应**：移除会触发 DWM 软渲染回退的 GDI 区域裁剪，完整恢复 Chrome 原生 DirectComposition GPU 硬件直通，Gmail / Gemini / YouTube 内点击、打字、滚动全面恢复原生丝滑手感\n- **消除首次点击焦点唤醒延迟**：移除 `WS_EX_TOOLWINDOW` 限制，仅通过主窗口归属绑定隐藏任务栏多余图标，保留原生一级交互响应\n- **双层坐标签名去重 + 24ms 拖动尾帧节流**：操作网页期间 0 次多余 Win32 调用，窗口拖动与缩放丝滑跟手不积压\n- **启动后台静默预热融合桥**：千机阁打开即完成底层融合桥预热，首次点开谷歌邮箱 / Gemini 秒速融入工作区",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.4",
+  "notes": "### 千机阁 v2.0.5 重点修复\n\n- **彻底修复 Muse 连接器（Stripe Link / 第三方服务绑定）提示「无法打开连接页面，请允许弹窗并重试」的问题**：修正 React 18 中 `<webview allowpopups=\"true\">` 自定义属性写法，使所有隔离网页弹窗权限真正生效\n- **全平台 AI 连接器与支付/授权弹窗放行**：在同隔离分区原生弹出 Stripe / Link / PayPal / OAuth / AI 工作台连接器授权窗口，完整保留 `window.opener` 与自动回调通信，授权完自动回传原对话",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.5",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Setup-2.0.4.exe",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Mac-2.0.4-arm64.dmg",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.4/QianJiGe-Mac-2.0.4-x64.dmg"
+    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Setup-2.0.5.exe",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Mac-2.0.5-arm64.dmg",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.5/QianJiGe-Mac-2.0.5-x64.dmg"
   }
 }

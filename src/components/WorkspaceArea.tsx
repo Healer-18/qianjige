@@ -1123,7 +1123,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             partition={account.partition}
             preload={webviewPreloadUrl || undefined}
             useragent={account.userAgent || undefined}
-            allowpopups={true}
+            allowpopups={'true' as any}
           />
         )}
 
@@ -1180,6 +1180,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                 partition={account.partition}
                 preload={webviewPreloadUrl || undefined}
                 useragent={account.userAgent || undefined}
+                allowpopups={'true' as any}
               />
             </div>
           </div>
