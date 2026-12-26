@@ -814,23 +814,36 @@ function registerIpcHandlers() {
     let failed = 0;
     for (const c of cookies) {
       try {
-        const domain = (c.domain || '').replace(/^\./, '');
-        const protocol = c.secure ? 'https://' : 'http://';
-        const url = c.url || (domain ? `${protocol}${domain}${c.path || '/'}` : '');
-        if (!url || !c.name) {
+        const name = String(c.name || '').trim();
+        if (!name) {
           failed++;
           continue;
         }
-        await ses.cookies.set({
+        const isHostPrefix = name.startsWith('__Host-');
+        const isSecurePrefix = name.startsWith('__Secure-') || isHostPrefix;
+        const secure = isSecurePrefix ? true : Boolean(c.secure);
+        const cleanDomain = (c.domain || '').replace(/^\./, '');
+        const protocol = secure ? 'https://' : 'http://';
+        const url = c.url || (cleanDomain ? `${protocol}${cleanDomain}${c.path || '/'}` : '');
+        if (!url) {
+          failed++;
+          continue;
+        }
+        const cookieObj = {
           url,
-          name: c.name,
+          name,
           value: String(c.value ?? ''),
-          domain: c.domain,
-          path: c.path || '/',
-          secure: Boolean(c.secure),
-          httpOnly: Boolean(c.httpOnly),
-          expirationDate: c.expirationDate
-        });
+          path: isHostPrefix ? '/' : c.path || '/',
+          secure,
+          httpOnly: Boolean(c.httpOnly)
+        };
+        if (!isHostPrefix && c.domain) {
+          cookieObj.domain = c.domain;
+        }
+        if (typeof c.expirationDate === 'number' && Number.isFinite(c.expirationDate)) {
+          cookieObj.expirationDate = c.expirationDate;
+        }
+        await ses.cookies.set(cookieObj);
         success++;
       } catch {
         failed++;

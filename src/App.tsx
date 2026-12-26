@@ -1965,6 +1965,14 @@ export default function App() {
         accounts={state.accounts}
         initialAccountId={cookieTargetId}
         onClose={() => setCookieOpen(false)}
+        onAfterImport={(acc) => {
+          const handle = webviewHandlesRef.current.get(acc.id);
+          if (handle) {
+            handle.reload();
+          } else {
+            openAccountInWorkspace(acc.id);
+          }
+        }}
         onNotify={notify}
       />
 

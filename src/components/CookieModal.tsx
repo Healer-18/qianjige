@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Cookie, Copy, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import { Cookie, Copy, RefreshCw, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { AccountItem } from '../types';
 
 interface Props {
@@ -7,7 +7,62 @@ interface Props {
   accounts: AccountItem[];
   initialAccountId: string | null;
   onClose: () => void;
+  onAfterImport?: (account: AccountItem) => void;
   onNotify: (msg: string) => void;
+}
+
+// 智能解析多种 Cookie 格式：1) JSON 数组（Cookie-Editor 等插件导出）2) 浏览器 F12 请求头 cookie: a=1; b=2 或 Copy as cURL
+function parseSmartCookies(rawText: string, account: AccountItem): any[] {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+
+  // 1. 优先尝试 JSON 数组
+  if (trimmed.startsWith('[')) {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return parsed;
+  }
+
+  // 2. 支持直接粘贴浏览器 F12 的 Copy as cURL 或 Request Headers 中的 cookie 行
+  let headerLine = trimmed;
+  const curlMatch = trimmed.match(/(?:-H|--header)\s+['"]cookie:\s*([^'"]+)['"]/i) || trimmed.match(/-b\s+['"]([^'"]+)['"]/i);
+  if (curlMatch) {
+    headerLine = curlMatch[1];
+  } else {
+    headerLine = headerLine.replace(/^cookie:\s*/i, '').trim();
+  }
+
+  // 推导目标主域与共享根域（例如谷歌邮箱 -> mail.google.com 与 .google.com）
+  let host = 'mail.google.com';
+  let rootDomain = '.google.com';
+  try {
+    const target = account.platform === '谷歌邮箱' ? 'https://mail.google.com/' : account.url;
+    const u = new URL(target);
+    host = u.hostname;
+    const parts = host.split('.');
+    rootDomain = parts.length >= 2 ? `.${parts.slice(-2).join('.')}` : host;
+  } catch {}
+
+  const list: any[] = [];
+  const pairs = headerLine.split(/;\s*/);
+  for (const pair of pairs) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name || /[\r\n\s]/.test(name)) continue;
+    const isHost = name.startsWith('__Host-');
+    const isSecure = name.startsWith('__Secure-') || isHost || true;
+    list.push({
+      url: `https://${host}/`,
+      name,
+      value,
+      ...(isHost ? {} : { domain: rootDomain }),
+      path: '/',
+      secure: isSecure,
+      httpOnly: false
+    });
+  }
+  return list;
 }
 
 export const CookieModal: React.FC<Props> = ({
@@ -15,10 +70,11 @@ export const CookieModal: React.FC<Props> = ({
   accounts,
   initialAccountId,
   onClose,
+  onAfterImport,
   onNotify
 }) => {
   const [accountId, setAccountId] = useState<string>(initialAccountId || accounts[0]?.id || '');
-  const [cookiesJson, setCookiesJson] = useState('');
+  const [cookiesText, setCookiesText] = useState('');
   const [cookieCount, setCookieCount] = useState(0);
   const [loading, setLoading] = useState(false);
 
@@ -35,7 +91,7 @@ export const CookieModal: React.FC<Props> = ({
       const res = await window.aihub.getCookies({ partition: activeAccount.partition });
       const list = res.cookies || [];
       setCookieCount(list.length);
-      setCookiesJson(JSON.stringify(list, null, 2));
+      setCookiesText(JSON.stringify(list, null, 2));
     } finally {
       setLoading(false);
     }
@@ -52,16 +108,18 @@ export const CookieModal: React.FC<Props> = ({
   const handleImport = async () => {
     if (!activeAccount || !window.aihub) return;
     try {
-      const parsed = JSON.parse(cookiesJson);
-      if (!Array.isArray(parsed)) {
-        onNotify('Cookie 格式应为 JSON 数组');
+      const parsed = parseSmartCookies(cookiesText, activeAccount);
+      if (parsed.length === 0) {
+        onNotify('未识别到有效 Cookie，请粘贴 JSON 数组或浏览器 F12 的 cookie 请求头');
         return;
       }
       const res = await window.aihub.setCookies({ partition: activeAccount.partition, cookies: parsed });
-      onNotify(`已导入 ${res.success} 条 Cookie（跳过 ${res.failed} 条），刷新窗口即可生效`);
-      loadCookies();
+      onNotify(`已成功融入 ${res.success} 条 Cookie 到「${activeAccount.name}」，正在自动刷新本窗口！`);
+      await loadCookies();
+      onAfterImport?.(activeAccount);
+      onClose();
     } catch {
-      onNotify('JSON 格式不正确，请检查后再导入');
+      onNotify('格式解析失败，请直接粘贴 JSON 数组或浏览器 F12 复制的 cookie 行');
     }
   };
 
@@ -81,11 +139,11 @@ export const CookieModal: React.FC<Props> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 720, maxWidth: '92vw' }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" style={{ width: 740, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cookie size={16} color="var(--accent)" />
-            <span>独立隔离环境 Cookie 管理器</span>
+            <span>独立隔离环境 Cookie 管理器 · 一键融入千机阁</span>
           </div>
           <button className="mini-icon-btn" onClick={onClose}>
             <X size={16} />
@@ -93,6 +151,29 @@ export const CookieModal: React.FC<Props> = ({
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* 零插件一键融入指南 */}
+          <div
+            style={{
+              padding: '9px 12px',
+              borderRadius: 10,
+              background: 'var(--accent-soft)',
+              border: '1px solid var(--border-strong)',
+              fontSize: 11.5,
+              lineHeight: 1.65,
+              color: 'var(--text-primary)'
+            }}
+          >
+            <div style={{ fontWeight: 800, display: 'flex', alignItems: 'center', gap: 5, marginBottom: 2 }}>
+              <Sparkles size={13} color="var(--accent)" />
+              把刚登录好的独立正版 Chrome 窗口（如 Gmail / Gemini）10 秒融入千机阁内嵌窗：
+            </div>
+            <div>
+              ① 在已登录好的 Chrome 窗口按 <strong>F12</strong> → 点顶部 <strong>Network（网络）</strong> → 按 F5 刷新 → 点第一条请求，右键 <strong>Copy → Copy as cURL</strong>（或直接复制 Request Headers 里的 <code>cookie: ...</code> 整行）；
+              <br />
+              ② 全选下方输入框粘贴，点右下角 <strong>「一键导入并融入本窗口」</strong>，即可关掉外面的 Chrome，直接在千机阁里永久登录使用！
+            </div>
+          </div>
+
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <select
               className="select"
@@ -112,7 +193,7 @@ export const CookieModal: React.FC<Props> = ({
             <button
               className="btn btn-sm"
               onClick={() => {
-                window.aihub?.copyText(cookiesJson);
+                window.aihub?.copyText(cookiesText);
                 onNotify('已复制当前账号全部 Cookie 到剪贴板');
               }}
             >
@@ -122,11 +203,11 @@ export const CookieModal: React.FC<Props> = ({
 
           <textarea
             className="textarea"
-            rows={14}
+            rows={12}
             style={{ fontFamily: 'monospace', fontSize: 11.5 }}
-            value={cookiesJson}
-            onChange={(e) => setCookiesJson(e.target.value)}
-            placeholder="点击读取查看该账号的真实 Cookie，或直接粘贴 JSON 数组点击「导入覆盖」..."
+            value={cookiesText}
+            onChange={(e) => setCookiesText(e.target.value)}
+            placeholder="支持直接粘贴：1) 浏览器 F12 复制的 Copy as cURL  2) Request Headers 里的 cookie: SID=... 整行  3) Cookie-Editor 导出的 JSON 数组..."
           />
         </div>
 
@@ -144,7 +225,7 @@ export const CookieModal: React.FC<Props> = ({
               关闭
             </button>
             <button className="btn btn-primary" onClick={handleImport}>
-              <Upload size={13} /> 导入 Cookie 到此账号
+              <Upload size={13} /> 一键导入并融入本窗口
             </button>
           </div>
         </div>
