@@ -115,12 +115,12 @@ export const PLATFORM_PRESETS: PlatformPreset[] = [
   {
     id: 'gmail',
     name: '谷歌邮箱',
-    url: 'https://mail.google.com/',
+    url: 'https://accounts.google.com/ServiceLogin?service=mail&continue=https://mail.google.com/mail/',
     loginUrl: 'https://accounts.google.com/ServiceLogin?service=mail&continue=https://mail.google.com/mail/',
     badge: '邮',
     color: '#ea4335',
     category: 'social',
-    hint: 'Gmail 谷歌邮箱（独立隔离多号收验证码与通知）'
+    hint: 'Gmail 谷歌邮箱（直达登录/收件箱，独立隔离收验证码与通知）'
   },
   {
     id: 'xhs',
@@ -383,7 +383,7 @@ export function createInitialAccounts(): AccountItem[] {
       name: '谷歌邮箱-主号',
       platform: '谷歌邮箱',
       category: 'social',
-      url: 'https://mail.google.com/',
+      url: 'https://accounts.google.com/ServiceLogin?service=mail&continue=https://mail.google.com/mail/',
       badge: '邮',
       color: '#ea4335',
       partition: 'persist:aihub-social-gmail-1',

@@ -1,6 +1,6 @@
 {
   "name": "qianjige-studio",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "千机阁 (QianJi Studio) - 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室",
   "license": "MIT",
   "main": "electron/main.cjs",
@@ -51,18 +51,21 @@
     ],
     "win": {
       "icon": "assets/qianji-logo.ico",
+      "artifactName": "QianJiGe-Win-${version}-${arch}.${ext}",
       "target": [
         "nsis",
         "portable"
       ]
     },
     "nsis": {
+      "artifactName": "QianJiGe-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true
     },
     "mac": {
       "icon": "assets/qianji-logo.png",
+      "artifactName": "QianJiGe-Mac-${version}-${arch}.${ext}",
       "category": "public.app-category.productivity",
       "target": [
         "dmg",

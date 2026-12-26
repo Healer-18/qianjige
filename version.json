@@ -1,12 +1,12 @@
 {
-  "version": "2.0.0",
-  "title": "千机阁 v2.0.0 · 跨平台旗舰版",
+  "version": "2.0.1",
+  "title": "千机阁 v2.0.1 · 登录弹窗与全平台稳定性热更新",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.0 重磅升级亮点\n\n- **品牌焕新**：正式定名「千机阁」，启用高定「玄墨星阁」透明圆角官方图标\n- **单屏保活瞬切 + 多屏自由延展**：默认点击账号 0 毫秒整屏秒切不刷新，按需手动展开 2/3/4 屏或自由浮窗\n- **单窗口快捷独立配网 + 内置 sing-box 多国分流**：支持 HTTP/SOCKS5/四段式静态 IP 单窗秒切与订阅多端口映射\n- **真实头像与原账号名称自动同步 + Muse 真实额度 1 秒精准同步**\n- **AI 专属群聊中心**：智能匹配模型建群、实时同步全部新加 AI、一键添加豆包/Kimi/通义千问进群\n- **千机阁 · 赛博办公指挥中枢**：12 款一人千面定制角色坐进赛博工位，自动上演摸鱼/刷抖音/打游戏趣味剧场\n- **左侧栏自动独立拉出多开/自媒体板块**（如抖音/小红书独立成栏）\n- **新增 3 套高格调主题配色**（雾霭蓝灰 / 青瓷茶韵 / 星夜暮蓝）\n- **4 重图标字体防乱码自动中文翻译** + **软件内带实时进度条一键自动更新**",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
+  "notes": "### 千机阁 v2.0.1 重点修复与优化\n\n- **彻底修复谷歌邮箱（Gmail）与全平台 OAuth 登录按钮点不动的问题**：允许所有登录弹窗与 about:blank 认证窗在同隔离分区弹出，完整保留 window.opener 与隔离 Cookie\n- **彻底净化全站 Chrome User-Agent**：抹除 Electron 特征，确保 Google / Gemini / YouTube / ChatGPT 第三方登录畅通无拦截\n- **谷歌邮箱直达登录/收件箱**：老账号自动平滑修复为直达入口，不再跳营销介绍页\n- **优化自动翻译保护**：跳过原生中文登录认证页表单，避免干扰输入与验证码\n- **规范双端安装包命名**：清晰区分 Windows 安装包、Mac Apple Silicon (arm64) 与 Intel (x64) 安装包",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.0"
+    "win": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1"
   }
 }

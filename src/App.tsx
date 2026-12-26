@@ -231,14 +231,19 @@ export default function App() {
             }
           ];
 
-      // 智能网络自愈 + 100% 原生高清缩放升级（把旧版 80%/82% 非整数模糊缩放无损升为 100% 锐利点对点显示）
+      // 自动修正旧版谷歌邮箱主页地址为直达登录/收件箱入口，避免跳进营销介绍页
       const syncedAccounts = await Promise.all(
         baseAccounts.map(async (acc) => {
           const hdZoom = acc.zoomFactor && acc.zoomFactor < 0.9 ? 1.0 : acc.zoomFactor ?? 1.0;
-          const domestic = isDomesticAccount(acc.platform, acc.url);
+          const fixedUrl =
+            acc.platform === '谷歌邮箱' && (acc.url === 'https://mail.google.com/' || acc.url.includes('workspace.google.com'))
+              ? 'https://accounts.google.com/ServiceLogin?service=mail&continue=https://mail.google.com/mail/'
+              : acc.url;
+          const domestic = isDomesticAccount(acc.platform, fixedUrl);
           if (domestic) {
             return {
               ...acc,
+              url: fixedUrl,
               zoomFactor: hdZoom,
               proxyUrl: 'direct://',
               region: '本地网络直连',
@@ -250,6 +255,7 @@ export default function App() {
             if (!check.alive) {
               return {
                 ...acc,
+                url: fixedUrl,
                 zoomFactor: hdZoom,
                 proxyUrl: 'system://',
                 region: '自动跟随系统代理',
@@ -257,7 +263,7 @@ export default function App() {
               };
             }
           }
-          return { ...acc, zoomFactor: hdZoom };
+          return { ...acc, url: fixedUrl, zoomFactor: hdZoom };
         })
       );
 

@@ -225,19 +225,59 @@ app.on('web-contents-created', (_event, contents) => {
       }
     });
 
-    contents.setWindowOpenHandler(({ url }) => {
-      if (url && /^https?:\/\//i.test(url) && mainWindow && !mainWindow.isDestroyed()) {
+    const CLEAN_CHROME_UA = IS_MAC
+      ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const AUTH_POPUP_RE =
+      /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
+
+    contents.setWindowOpenHandler(({ url, features, disposition }) => {
+      const targetUrl = (url || '').trim();
+      const isBlankPopup = !targetUrl || targetUrl === 'about:blank';
+      const isAuthUrl = AUTH_POPUP_RE.test(targetUrl);
+      const isExplicitPopup = Boolean(features && /width=|height=|popup/i.test(features)) || disposition === 'new-window';
+
+      if (isBlankPopup || isAuthUrl || isExplicitPopup) {
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            width: 540,
+            height: 700,
+            autoHideMenuBar: true,
+            title: '千机阁 · 安全登录验证',
+            icon: fs.existsSync(path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png'))
+              ? path.join(PROJECT_ROOT, 'assets', 'qianji-logo.png')
+              : undefined,
+            webPreferences: {
+              session: contents.session,
+              contextIsolation: true,
+              nodeIntegration: false
+            }
+          }
+        };
+      }
+
+      if (/^https?:\/\//i.test(targetUrl) && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('webview:open-subpage', {
           webContentsId: contents.id,
-          url
+          url: targetUrl
         });
       }
       return { action: 'deny' };
     });
 
+    contents.on('did-create-window', (childWin) => {
+      try {
+        childWin.webContents.setUserAgent(CLEAN_CHROME_UA);
+      } catch {}
+    });
+
     const ses = contents.session;
     if (ses && !configuredSessions.has(ses)) {
       configuredSessions.add(ses);
+      try {
+        ses.setUserAgent(CLEAN_CHROME_UA);
+      } catch {}
 
       // 仅针对文档框架移除 X-Frame-Options，图片/脚本/样式静态资源零拦截直通，大幅提速网页加载与刷新
       ses.webRequest.onHeadersReceived(
@@ -254,12 +294,15 @@ app.on('web-contents-created', (_event, contents) => {
         }
       );
 
-      // 强制所有网页优先返回简体中文界面，同样仅作用于文档/XHR，零拖慢静态资源
+      // 强制所有网页优先返回简体中文，并彻底净化 UA 抹除 Electron 特征（确保 Google 账号/Gmail/Gemini 丝滑登录）
       ses.webRequest.onBeforeSendHeaders(
         { urls: ['*://*/*'], types: ['mainFrame', 'subFrame', 'xhr'] },
         (details, callback) => {
           const headers = { ...(details.requestHeaders || {}) };
           headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
+          if (headers['User-Agent'] && /Electron|aihub/i.test(headers['User-Agent'])) {
+            headers['User-Agent'] = CLEAN_CHROME_UA;
+          }
           callback({ requestHeaders: headers });
         }
       );

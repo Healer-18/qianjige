@@ -499,6 +499,11 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const translateCurrentPage = useCallback(async () => {
     const wv = webviewRef.current;
     if (!wv || !window.aihub || translatingRef.current) return;
+    try {
+      const curUrl = (wv.getURL?.() || '').toLowerCase();
+      // 跳过原生中文登录认证页（如 Google 账号登录页），避免干扰输入表单与验证码流程
+      if (/accounts\.google\.com|auth\.meta\.com|appleid\.apple\.com/.test(curUrl)) return;
+    } catch {}
     translatingRef.current = true;
     setTranslating(true);
     try {
