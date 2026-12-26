@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="./assets/qianji-logo.svg" width="128" height="128" alt="千机阁 Logo" />
+<img src="./assets/qianji-logo.png" width="128" height="128" alt="千机阁 Logo" />
 
 # 千机阁 · QianJi Studio
 
