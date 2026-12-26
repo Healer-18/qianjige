@@ -76,7 +76,7 @@ async function main() {
 
   console.log('[千机阁] 正在解压代理内核...');
   if (target.isZip) {
-    execSync(`powershell -NoProfile -Command "Expand-Archive -Force '${tmpArchive}' '${BIN_DIR}'"`, { stdio: 'inherit' });
+    execSync(`tar -xf "${tmpArchive}" -C "${BIN_DIR}"`, { stdio: 'inherit' });
     const extracted = path.join(BIN_DIR, target.inner);
     fs.copyFileSync(extracted, finalPath);
     fs.rmSync(path.join(BIN_DIR, `sing-box-${VERSION}-windows-amd64`), { recursive: true, force: true });
