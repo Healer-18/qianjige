@@ -45,6 +45,7 @@ export interface WebviewHandle {
   readLatestReply: () => Promise<string>;
   reload: () => void;
   openSubpage: (url: string) => void;
+  triggerDockedChrome?: (url?: string) => void;
   getWebContentsId: () => number | null;
 }
 
@@ -65,6 +66,10 @@ interface Props {
   showDispatchPanel: boolean;
   testingAll: boolean;
   webviewPreloadUrl: string;
+  dockedChromeIds?: string[];
+  suppressDockedChrome?: boolean;
+  dockSyncTick?: number;
+  onSetAccountDocked?: (id: string, docked: boolean) => void;
   onFocusAccount: (id: string) => void;
   onReloadFocused?: () => void;
   onCloseAccount: (id: string) => void;
@@ -447,6 +452,10 @@ interface SingleWindowProps {
   focused: boolean;
   hidden?: boolean;
   isFloating: boolean;
+  isDockedChrome?: boolean;
+  suppressDockedChrome?: boolean;
+  dockSyncTick?: number;
+  onSetDockedChrome?: (docked: boolean) => void;
   zoom: number;
   autoChinese: boolean;
   rect: CardRect;
@@ -470,6 +479,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   focused,
   hidden,
   isFloating,
+  isDockedChrome,
+  suppressDockedChrome,
+  dockSyncTick,
+  onSetDockedChrome,
   zoom,
   autoChinese,
   rect,
@@ -487,7 +500,94 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   onRegisterHandle
 }) => {
   const webviewRef = useRef<any>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [manualOptOut, setManualOptOut] = useState(false);
+  const autoTriggeredRef = useRef(false);
   const [urlInput, setUrlInput] = useState(account.url);
+
+  // 谷歌邮箱 / Gemini 及已启用融合模式的账号直接一步走正版 Chrome 无边框融合（不挂载旧受限登录页，彻底杜绝残留旧登录窗和输两次邮箱）
+  const isDirectGooglePlatform = account.platform === '谷歌邮箱' || account.platform === 'Gemini';
+  const useChromeEngine =
+    isDockedChrome || (!manualOptOut && (isDirectGooglePlatform || Boolean(account.preferDockedChrome)));
+
+  const measureDockBounds = useCallback(() => {
+    const el = wrapRef.current;
+    if (!el) return undefined;
+    const r = el.getBoundingClientRect();
+    if (r.width < 120 || r.height < 120) return undefined;
+    return {
+      left: Math.round(r.left),
+      top: Math.round(r.top),
+      width: Math.round(r.width),
+      height: Math.round(r.height)
+    };
+  }, []);
+
+  const launchDockedChrome = useCallback(
+    async (overrideUrl?: string, silent = false) => {
+      setManualOptOut(false);
+      const target =
+        overrideUrl ||
+        (account.platform === '谷歌邮箱'
+          ? 'https://mail.google.com/'
+          : /accounts\.google\.com/i.test(urlInput)
+            ? account.url
+            : urlInput || account.url);
+      const bounds = measureDockBounds();
+      const res = await window.aihub?.openInIsolatedChrome({
+        accountId: account.id,
+        url: target,
+        proxyUrl: account.proxyUrl,
+        bounds
+      });
+      if (res?.ok) {
+        onSetDockedChrome?.(true);
+        if (!silent && !res.pending && !res.reused) {
+          onNotify?.(`已将「${account.name}」的正版 ${res.browserName || 'Chrome'} 一步到位无边框融进工作区`);
+        }
+      } else if (!silent) {
+        onNotify?.(res?.error || '唤起正版浏览器失败');
+      }
+    },
+    [account.id, account.name, account.platform, account.proxyUrl, account.url, urlInput, measureDockBounds, onSetDockedChrome, onNotify]
+  );
+
+  // 自动一次到位融合：谷歌邮箱 / Gemini / 已启用融合模式的账号 / 刚跳转到 accounts.google.com 时（用户输邮箱之前），立刻切换无边框融合，绝不重弹
+  useEffect(() => {
+    if (isDockedChrome || hidden || suppressDockedChrome || manualOptOut || autoTriggeredRef.current) return;
+    const isGoogleAuthPage = /accounts\.google\.com/i.test(urlInput);
+    const shouldAutoFuse = isDirectGooglePlatform || Boolean(account.preferDockedChrome) || isGoogleAuthPage;
+    if (!shouldAutoFuse) return;
+    autoTriggeredRef.current = true;
+    const timer = setTimeout(() => {
+      if (isGoogleAuthPage && !isDirectGooglePlatform) {
+        onNotify?.(`检测到需要 Google 登录，已一步到位切换正版 Chrome 无边框融合（直接登录即可，无需输两次）`);
+      }
+      launchDockedChrome(isGoogleAuthPage ? account.url : undefined, !isGoogleAuthPage);
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [isDockedChrome, hidden, suppressDockedChrome, manualOptOut, isDirectGooglePlatform, account.preferDockedChrome, account.name, account.url, urlInput, launchDockedChrome, onNotify]);
+
+  // 自动联动停靠融合窗口的坐标与显隐：切去其他账号/办公室/群聊/打开弹窗时自动隐藏，切回时自动严丝合缝贴回工作区！
+  useEffect(() => {
+    if (!isDockedChrome || !window.aihub?.syncDockedChrome) return;
+    const syncNow = () => {
+      const shouldShow = !hidden && !suppressDockedChrome;
+      const bounds = shouldShow ? measureDockBounds() : undefined;
+      window.aihub?.syncDockedChrome?.({
+        accountId: account.id,
+        visible: shouldShow,
+        bounds,
+        activate: shouldShow && focused
+      });
+    };
+    syncNow();
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => syncNow());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isDockedChrome, hidden, suppressDockedChrome, focused, dockSyncTick, rect.x, rect.y, rect.width, rect.height, account.id, measureDockBounds]);
   const [subpageUrl, setSubpageUrl] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [domReady, setDomReady] = useState(false);
@@ -625,6 +725,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         } catch {}
       },
       openSubpage: (url: string) => setSubpageUrl(url),
+      triggerDockedChrome: () => {
+        if (!autoTriggeredRef.current) {
+          autoTriggeredRef.current = true;
+          onNotify?.(`检测到 Google 登录验证，已一步到位切换「${account.name}」到正版 Chrome 无边框融合`);
+          launchDockedChrome(account.url, true);
+        }
+      },
       getWebContentsId: () => {
         try {
           return wv.getWebContentsId?.() ?? null;
@@ -685,6 +792,15 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       } catch {}
     }, 2400);
 
+    const onWillNavigate = (e: any) => {
+      const nextUrl = String(e?.url || '');
+      if (/accounts\.google\.com/i.test(nextUrl) && !manualOptOut && !autoTriggeredRef.current) {
+        autoTriggeredRef.current = true;
+        onNotify?.(`检测到 Google 登录跳转，已提前切换正版 Chrome 无边框融合（一步登录无需输两次）`);
+        launchDockedChrome(account.url, true);
+      }
+    };
+
     const onDidFail = (e: any) => {
       if (e.errorCode === -3) return;
       setIsLoading(false);
@@ -694,6 +810,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     wv.addEventListener('did-start-loading', onDidStart);
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-stop-loading', onDidStop);
+    wv.addEventListener('will-navigate', onWillNavigate);
+    wv.addEventListener('did-navigate', onWillNavigate);
     wv.addEventListener('did-fail-load', onDidFail);
 
     return () => {
@@ -703,9 +821,11 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       wv.removeEventListener('did-start-loading', onDidStart);
       wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-stop-loading', onDidStop);
+      wv.removeEventListener('will-navigate', onWillNavigate);
+      wv.removeEventListener('did-navigate', onWillNavigate);
       wv.removeEventListener('did-fail-load', onDidFail);
     };
-  }, [account.id, account.category, onRegisterHandle, translateCurrentPage, onQuotaDetected]);
+  }, [account.id, account.category, account.url, account.name, manualOptOut, launchDockedChrome, onRegisterHandle, translateCurrentPage, onQuotaDetected, onNotify]);
 
   const navigateTo = (target: string) => {
     let next = target.trim();
@@ -906,19 +1026,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         </button>
         <button
           className="mini-icon-btn"
-          title="用本机正版 Chrome/Edge 独立隔离窗口打开（Google 账号 100% 秒登不串号）"
-          onClick={async () => {
-            const res = await window.aihub?.openInIsolatedChrome({
-              accountId: account.id,
-              url: urlInput || account.url,
-              proxyUrl: account.proxyUrl
-            });
-            if (res?.ok) {
-              onNotify?.(`已为「${account.name}」拉起独立隔离 ${res.browserName || '浏览器'} 窗口（专属资料目录，不串号）`);
-            } else {
-              onNotify?.(res?.error || '唤起独立浏览器失败');
-            }
-          }}
+          title={isDockedChrome ? '重新对齐贴合正版 Chrome 融合窗' : '用独立正版 Chrome 融合进工作区打开（Google 账号 100% 秒登不串号）'}
+          onClick={() => launchDockedChrome()}
         >
           <AppWindow size={12} color="#16a34a" />
         </button>
@@ -933,9 +1042,50 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         </button>
       </div>
 
-      <div className="webview-wrap">
-        {isLoading && <div className="webview-progress-bar" />}
-        {/accounts\.google\.com\/.*(rejected|signin|ServiceLogin)/i.test(urlInput) && (
+      <div className="webview-wrap" ref={wrapRef}>
+        {isLoading && !useChromeEngine && <div className="webview-progress-bar" />}
+        {useChromeEngine && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'var(--bg-panel)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+              padding: 24,
+              textAlign: 'center',
+              zIndex: 25
+            }}
+          >
+            <AppWindow size={36} color="#16a34a" />
+            <div style={{ fontSize: 15, fontWeight: 800 }}>
+              {isDockedChrome ? '正版 Chrome 独立隔离窗口已融合停靠在此区域' : '正在一步到位无边框融合正版 Chrome...'}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', maxWidth: 420, lineHeight: 1.65 }}>
+              已为「{account.name}」启用专属正版 Chrome 资料目录并自动对齐工作区；切换其他账号、打开弹窗或最小化千机阁时会自动隐藏，切回本号自动现身。
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button className="btn btn-primary btn-sm" onClick={() => launchDockedChrome()}>
+                重新对齐贴合
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={async () => {
+                  setManualOptOut(true);
+                  autoTriggeredRef.current = false;
+                  await window.aihub?.closeDockedChrome?.({ accountId: account.id });
+                  onSetDockedChrome?.(false);
+                }}
+              >
+                关闭融合窗 · 切回内嵌模式
+              </button>
+            </div>
+          </div>
+        )}
+        {!useChromeEngine && /accounts\.google\.com\/.*(rejected|signin|ServiceLogin)/i.test(urlInput) && (
           <div
             style={{
               padding: '7px 12px',
@@ -951,23 +1101,14 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             }}
           >
             <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
-              💡 Google 官方限制内嵌窗直登：一键拉起该号专属<strong>独立正版 Chrome 应用窗</strong>（100% 秒登、独立目录不串号、永久记住登录态）
+              💡 Google 官方限制内嵌窗直登：一键启用<strong>正版 Chrome 自动停靠融合</strong>（严丝合缝贴合进工作区、切换自动隐现、100% 秒登不串号）
             </span>
             <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
               <button
                 className="btn btn-primary btn-sm"
-                onClick={async () => {
-                  const res = await window.aihub?.openInIsolatedChrome({
-                    accountId: account.id,
-                    url: account.platform === '谷歌邮箱' ? 'https://mail.google.com/' : account.url,
-                    proxyUrl: account.proxyUrl
-                  });
-                  if (res?.ok) {
-                    onNotify?.(`已为「${account.name}」打开专属隔离 ${res.browserName} 窗口，正常登录后永久记住状态！`);
-                  }
-                }}
+                onClick={() => launchDockedChrome()}
               >
-                <AppWindow size={12} /> 用独立正版 Chrome 秒登
+                <AppWindow size={12} /> 一键融合正版 Chrome 秒登
               </button>
               <button className="btn btn-sm" onClick={onOpenCookie}>
                 <Cookie size={12} /> 导入 Cookie
@@ -975,14 +1116,16 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             </div>
           </div>
         )}
-        <webview
-          ref={webviewRef}
-          src={account.url}
-          partition={account.partition}
-          preload={webviewPreloadUrl || undefined}
-          useragent={account.userAgent || undefined}
-          allowpopups={true}
-        />
+        {!useChromeEngine && (
+          <webview
+            ref={webviewRef}
+            src={account.url}
+            partition={account.partition}
+            preload={webviewPreloadUrl || undefined}
+            useragent={account.userAgent || undefined}
+            allowpopups={true}
+          />
+        )}
 
         {loadError && (
           <div
@@ -1057,6 +1200,10 @@ export const WorkspaceArea: React.FC<Props> = ({
   showDispatchPanel,
   testingAll,
   webviewPreloadUrl,
+  dockedChromeIds = [],
+  suppressDockedChrome = false,
+  dockSyncTick = 0,
+  onSetAccountDocked,
   onFocusAccount,
   onReloadFocused,
   onCloseAccount,
@@ -1486,6 +1633,10 @@ export const WorkspaceArea: React.FC<Props> = ({
               focused={focusedAccountId === acc.id}
               hidden={layoutMode === 'tile-1' && acc.id !== activeSingleId}
               isFloating={isFloating}
+              isDockedChrome={dockedChromeIds.includes(acc.id)}
+              suppressDockedChrome={suppressDockedChrome || openDrop !== 'none'}
+              dockSyncTick={dockSyncTick}
+              onSetDockedChrome={(docked) => onSetAccountDocked?.(acc.id, docked)}
               zoom={acc.zoomFactor ?? globalZoom}
               autoChinese={autoChinese}
               rect={getRect(acc.id, idx)}

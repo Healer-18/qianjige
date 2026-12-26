@@ -57,6 +57,7 @@ export interface AccountItem {
   quotaRemaining?: string;
   quotaResetAt?: string;
   quotaSyncedAt?: string;
+  preferDockedChrome?: boolean;
 }
 
 export interface ProxyNode {
@@ -238,7 +239,9 @@ export interface AihubBridge {
   windowControl: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
   openDetachedWindow: (params: { tab: NavTab; title: string }) => Promise<{ ok: boolean }>;
   onWindowMaximized: (cb: (isMax: boolean) => void) => () => void;
+  onWindowBoundsChanged?: (cb: () => void) => () => void;
   onWebviewOpenSubpage: (cb: (payload: { webContentsId: number; url: string }) => void) => () => void;
+  onGoogleAuthDetected?: (cb: (payload: { webContentsId: number; url: string }) => void) => () => void;
   onMcpCommand: (cb: (payload: { action: string; accountId?: string; prompt?: string; autoSubmit?: boolean }) => void) => () => void;
   onStateSynced: (cb: (payload: PersistedAppState) => void) => () => void;
   inspectFingerprints: () => Promise<{ ok: boolean; fingerprints: Record<string, FingerprintProfile> }>;
@@ -296,13 +299,29 @@ export interface AihubBridge {
   launchApp: (params: { execPath: string }) => Promise<{ ok: boolean; error?: string }>;
   openPath: (targetPath: string) => Promise<{ ok: boolean }>;
   openExternal: (url: string) => Promise<{ ok: boolean }>;
-  openInIsolatedChrome: (params: { accountId: string; url: string; proxyUrl?: string }) => Promise<{
+  openInIsolatedChrome: (params: {
+    accountId: string;
+    url: string;
+    proxyUrl?: string;
+    bounds?: { left?: number; top?: number; x?: number; y?: number; width: number; height: number };
+  }) => Promise<{
     ok: boolean;
     browserName?: string;
     profileDir?: string;
+    docked?: boolean;
+    reused?: boolean;
+    pending?: boolean;
     fallback?: boolean;
     error?: string;
   }>;
+  syncDockedChrome?: (params: {
+    accountId: string;
+    visible: boolean;
+    bounds?: { left?: number; top?: number; x?: number; y?: number; width: number; height: number };
+    activate?: boolean;
+  }) => Promise<{ ok: boolean }>;
+  hideAllDockedChrome?: () => Promise<{ ok: boolean }>;
+  closeDockedChrome?: (params: { accountId: string }) => Promise<{ ok: boolean }>;
   copyText: (text: string) => Promise<{ ok: boolean }>;
   fetchSiteMeta: (params: { url: string }) => Promise<{
     ok: boolean;

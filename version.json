@@ -1,12 +1,12 @@
 {
-  "version": "2.0.1",
-  "title": "千机阁 v2.0.1 · 登录弹窗与全平台稳定性热更新",
+  "version": "2.0.2",
+  "title": "千机阁 v2.0.2 · 正版 Chrome 无边框自动融合引擎（Google 全系 100% 秒登）",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.1 重点修复与优化\n\n- **彻底修复谷歌邮箱（Gmail）与全平台 OAuth 登录按钮点不动的问题**：允许所有登录弹窗与 about:blank 认证窗在同隔离分区弹出，完整保留 window.opener 与隔离 Cookie\n- **彻底净化全站 Chrome User-Agent**：抹除 Electron 特征，确保 Google / Gemini / YouTube / ChatGPT 第三方登录畅通无拦截\n- **谷歌邮箱直达登录/收件箱**：老账号自动平滑修复为直达入口，不再跳营销介绍页\n- **优化自动翻译保护**：跳过原生中文登录认证页表单，避免干扰输入与验证码\n- **规范双端安装包命名**：清晰区分 Windows 安装包、Mac Apple Silicon (arm64) 与 Intel (x64) 安装包",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
+  "notes": "### 千机阁 v2.0.2 重磅更新\n\n- **新增正版 Chrome / Edge 无边框自动融合引擎**：彻底解决 Google 邮箱（Gmail）、Gemini、YouTube 及 Claude / ChatGPT 谷歌一键登录受限问题，每个账号独享物理隔离目录与独立代理，绝不串号\n- **真·无边框无标题栏自动融入**：Windows 端自动精准裁剪 Chrome 顶部标题栏与外边框、绑定千机阁主窗口层级并隐藏多余任务栏图标；拖拽/缩放实时跟手，切去其他账号/办公室/群聊/打开弹窗/最小化自动隐身\n- **全程免手动操作**：点开谷歌邮箱或遇到 Google 安全拦截页自动切换无边框融合打开，并自动记忆该账号偏好\n- **支持便携版 Chrome 目录兜底**：优先调用本机已装正版 Chrome，其次识别千机阁目录下 `chrome-portable/chrome.exe`，最后兜底系统正版 Edge\n- **修复内置更新下载模块**：补全跨平台临时目录依赖，确保软件内实时进度条一键下载并自动拉起安装完成升级",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.2",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.1"
+    "win": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.2",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.2",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.2"
   }
 }

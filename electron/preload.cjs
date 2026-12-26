@@ -8,10 +8,20 @@ contextBridge.exposeInMainWorld('aihub', {
     ipcRenderer.on('window:maximized', handler);
     return () => ipcRenderer.removeListener('window:maximized', handler);
   },
+  onWindowBoundsChanged: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('window:boundsChanged', handler);
+    return () => ipcRenderer.removeListener('window:boundsChanged', handler);
+  },
   onWebviewOpenSubpage: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('webview:open-subpage', handler);
     return () => ipcRenderer.removeListener('webview:open-subpage', handler);
+  },
+  onGoogleAuthDetected: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('webview:google-auth-detected', handler);
+    return () => ipcRenderer.removeListener('webview:google-auth-detected', handler);
   },
   onMcpCommand: (cb) => {
     const handler = (_e, payload) => cb(payload);
@@ -53,6 +63,9 @@ contextBridge.exposeInMainWorld('aihub', {
   openPath: (targetPath) => ipcRenderer.invoke('system:openPath', targetPath),
   openExternal: (url) => ipcRenderer.invoke('system:openExternal', url),
   openInIsolatedChrome: (params) => ipcRenderer.invoke('account:openInIsolatedChrome', params),
+  syncDockedChrome: (params) => ipcRenderer.invoke('account:syncDockedChrome', params),
+  hideAllDockedChrome: () => ipcRenderer.invoke('account:hideAllDockedChrome'),
+  closeDockedChrome: (params) => ipcRenderer.invoke('account:closeDockedChrome', params),
   copyText: (text) => ipcRenderer.invoke('system:copyText', text),
   fetchSiteMeta: (params) => ipcRenderer.invoke('system:fetchSiteMeta', params),
   captureWebview: (params) => ipcRenderer.invoke('webview:captureToClipboard', params),

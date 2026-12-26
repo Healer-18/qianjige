@@ -1,12 +1,14 @@
 const { app, BrowserWindow, ipcMain, session, dialog, shell, net, clipboard, nativeTheme, Menu, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const tcpNet = require('net');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { SingBoxManager } = require('./singbox.cjs');
 const { buildFingerprintForPartition } = require('./fingerprint.cjs');
 const { LocalMcpServer } = require('./mcp-server.cjs');
+const { ChromeDockManager } = require('./chrome-dock.cjs');
 
 // 国内主流平台直连绕过清单：确保所有国内网站直接走本地网络，不绕海外代理出口
 const CN_BYPASS_RULES = [
@@ -97,6 +99,7 @@ let mainWindow = null;
 const detachedWindows = new Map();
 let singboxManager = null;
 let mcpServer = null;
+let chromeDockManager = null;
 // 保存带认证信息的代理凭据，按 partition 存储
 const proxyAuthMap = new Map();
 // 记住每个 partition 的深度防关联指纹画像，供 webview-preload 同步查询
@@ -163,6 +166,8 @@ function createWindow() {
     }
   });
 
+  chromeDockManager?.setMainWindow(mainWindow);
+
   const devUrl = process.env.AIHUB_DEV_URL;
   if (devUrl) {
     mainWindow.loadURL(devUrl);
@@ -172,11 +177,36 @@ function createWindow() {
 
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window:maximized', true);
+    mainWindow?.webContents.send('window:boundsChanged');
+    setTimeout(() => chromeDockManager?.resyncVisible(), 60);
   });
   mainWindow.on('unmaximize', () => {
     mainWindow?.webContents.send('window:maximized', false);
+    mainWindow?.webContents.send('window:boundsChanged');
+    setTimeout(() => chromeDockManager?.resyncVisible(), 60);
+  });
+  mainWindow.on('move', () => {
+    chromeDockManager?.resyncVisible();
+    mainWindow?.webContents.send('window:boundsChanged');
+  });
+  mainWindow.on('resize', () => {
+    chromeDockManager?.resyncVisible();
+    mainWindow?.webContents.send('window:boundsChanged');
+  });
+  mainWindow.on('minimize', () => {
+    chromeDockManager?.hideAll();
+  });
+  mainWindow.on('hide', () => {
+    chromeDockManager?.hideAll();
+  });
+  mainWindow.on('restore', () => {
+    setTimeout(() => mainWindow?.webContents.send('window:boundsChanged'), 120);
+  });
+  mainWindow.on('show', () => {
+    setTimeout(() => mainWindow?.webContents.send('window:boundsChanged'), 120);
   });
   mainWindow.on('closed', () => {
+    chromeDockManager?.dispose();
     mainWindow = null;
   });
 }
@@ -233,6 +263,17 @@ app.on('web-contents-created', (_event, contents) => {
 
     contents.setWindowOpenHandler(({ url, features, disposition }) => {
       const targetUrl = (url || '').trim();
+      // 提前拦截任何平台发起的 Google 账号 OAuth 弹窗：直接一步切换该账号到正版 Chrome 无边框融合，杜绝用户在注定被拒的内嵌窗里白填一次邮箱！
+      if (/accounts\.google\.com/i.test(targetUrl)) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('webview:google-auth-detected', {
+            webContentsId: contents.id,
+            url: targetUrl
+          });
+        }
+        return { action: 'deny' };
+      }
+
       const isBlankPopup = !targetUrl || targetUrl === 'about:blank';
       const isAuthUrl = AUTH_POPUP_RE.test(targetUrl);
       const isExplicitPopup = Boolean(features && /width=|height=|popup/i.test(features)) || disposition === 'new-window';
@@ -1075,54 +1116,30 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
-  // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗（100% 通过 Google 安全登录且与主浏览器物理隔离不串号）
-  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl }) => {
-    const safeId = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const targetUrl = url && /^https?:\/\//i.test(url) ? url : 'https://mail.google.com/';
-    const profileDir = path.join(app.getPath('userData'), 'chrome-profiles', safeId);
-    fs.mkdirSync(profileDir, { recursive: true });
-
-    const candidates =
-      process.platform === 'darwin'
-        ? [
-            { name: 'Google Chrome', bin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' },
-            { name: 'Microsoft Edge', bin: '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge' }
-          ]
-        : [
-            { name: 'Google Chrome', bin: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
-            { name: 'Google Chrome', bin: 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe' },
-            { name: 'Google Chrome', bin: path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe') },
-            { name: 'Microsoft Edge', bin: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe' },
-            { name: 'Microsoft Edge', bin: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe' }
-          ];
-
-    const browser = candidates.find((c) => c.bin && fs.existsSync(c.bin));
-    if (!browser) {
-      await shell.openExternal(targetUrl);
+  // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动无边框融合进千机阁右侧工作区
+  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl, bounds }) => {
+    if (!chromeDockManager) {
+      return { ok: false, error: '融合引擎尚未就绪' };
+    }
+    const res = chromeDockManager.openOrFocus({ accountId, url, proxyUrl, bounds });
+    if (!res.ok && url && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url);
       return { ok: true, browserName: '系统默认浏览器', fallback: true };
     }
+    return res;
+  });
 
-    const args = [
-      `--user-data-dir=${profileDir}`,
-      `--app=${targetUrl}`,
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--lang=zh-CN'
-    ];
-    const parsed = parseProxyInput(proxyUrl);
-    if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
-      args.push(`--proxy-server=${parsed.proxyRules}`);
-    } else if (parsed.mode === 'direct') {
-      args.push('--no-proxy-server');
-    }
+  ipcMain.handle('account:syncDockedChrome', (_e, params) => {
+    return chromeDockManager ? chromeDockManager.syncState(params) : { ok: false };
+  });
 
-    try {
-      const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
-      child.unref();
-      return { ok: true, browserName: browser.name, profileDir };
-    } catch (err) {
-      return { ok: false, error: `唤起 ${browser.name} 失败：${err?.message || '请检查权限'}` };
-    }
+  ipcMain.handle('account:hideAllDockedChrome', () => {
+    chromeDockManager?.hideAll();
+    return { ok: true };
+  });
+
+  ipcMain.handle('account:closeDockedChrome', (_e, { accountId }) => {
+    return chromeDockManager ? chromeDockManager.closeAccount(accountId) : { ok: true };
   });
 
   ipcMain.handle('system:copyText', (_e, text) => {
@@ -1640,6 +1657,7 @@ $s.Save();
 
 app.whenReady().then(() => {
   singboxManager = new SingBoxManager(SINGBOX_BIN_PATH, app.getPath('userData'));
+  chromeDockManager = new ChromeDockManager(app.getPath('userData'), parseProxyInput, PROJECT_ROOT);
   mcpServer = new LocalMcpServer(app.getPath('userData'), {
     listAccounts: async () => {
       const file = getStateFilePath();
@@ -1681,6 +1699,9 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  try {
+    chromeDockManager?.dispose();
+  } catch {}
   try {
     singboxManager?.stop();
   } catch {}

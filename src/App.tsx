@@ -98,6 +98,8 @@ export default function App() {
   const skipNextSaveRef = useRef(false);
   const [cookieOpen, setCookieOpen] = useState(false);
   const [testingAll, setTestingAll] = useState(false);
+  const [dockedChromeIds, setDockedChromeIds] = useState<string[]>([]);
+  const [dockSyncTick, setDockSyncTick] = useState(0);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const webviewHandlesRef = useRef<Map<string, WebviewHandle>>(new Map());
@@ -381,6 +383,7 @@ export default function App() {
     init();
 
     const unsubMax = window.aihub?.onWindowMaximized((val) => setIsMaximized(val));
+    const unsubBounds = window.aihub?.onWindowBoundsChanged?.(() => setDockSyncTick((t) => t + 1));
     const unsubSynced = window.aihub?.onStateSynced((remoteState) => {
       if (remoteState && Array.isArray(remoteState.accounts)) {
         skipNextSaveRef.current = true;
@@ -395,12 +398,22 @@ export default function App() {
         }
       }
     });
+    const unsubGoogleAuth = window.aihub?.onGoogleAuthDetected?.(({ webContentsId, url }) => {
+      for (const handle of webviewHandlesRef.current.values()) {
+        if (handle.getWebContentsId() === webContentsId) {
+          handle.triggerDockedChrome?.(url);
+          return;
+        }
+      }
+    });
 
     return () => {
       mounted = false;
       unsubMax?.();
+      unsubBounds?.();
       unsubSynced?.();
       unsubSubpage?.();
+      unsubGoogleAuth?.();
     };
   }, []);
 
@@ -487,6 +500,8 @@ export default function App() {
   }, []);
 
   const closeAccountWindow = useCallback((accountId: string) => {
+    window.aihub?.closeDockedChrome?.({ accountId });
+    setDockedChromeIds((prev) => prev.filter((id) => id !== accountId));
     setState((prev) => {
       const remaining = prev.openAccountIds.filter((id) => id !== accountId);
       setFocusedAccountId((cur) => (cur === accountId ? remaining[0] || null : cur));
@@ -499,6 +514,11 @@ export default function App() {
   }, []);
 
   const closeAllAccounts = useCallback(() => {
+    for (const id of dockedChromeIds) {
+      window.aihub?.closeDockedChrome?.({ accountId: id });
+    }
+    window.aihub?.hideAllDockedChrome?.();
+    setDockedChromeIds([]);
     setState((prev) => ({
       ...prev,
       openAccountIds: [],
@@ -506,7 +526,7 @@ export default function App() {
     }));
     setFocusedAccountId(null);
     notify('全部窗口已关闭，账号已进入咖啡区休眠');
-  }, [notify]);
+  }, [dockedChromeIds, notify]);
 
   // 仅保留当前聚焦窗口，其余全部安全休眠以瞬间释放内存
   const sleepOtherAccounts = useCallback(() => {
@@ -520,6 +540,10 @@ export default function App() {
       notify('当前已经只保留了 1 个窗口，内存已是最省状态');
       return;
     }
+    for (const id of dockedChromeIds) {
+      if (id !== keepId) window.aihub?.closeDockedChrome?.({ accountId: id });
+    }
+    setDockedChromeIds((prev) => prev.filter((id) => id === keepId));
     setState((prev) => ({
       ...prev,
       openAccountIds: [keepId],
@@ -529,7 +553,7 @@ export default function App() {
       }))
     }));
     notify(`已休眠 ${closedCount} 个闲置窗口，仅保留当前聚焦窗口以释放内存`);
-  }, [focusedAccountId, state.openAccountIds, notify]);
+  }, [focusedAccountId, state.openAccountIds, dockedChromeIds, notify]);
 
   const handleCreateDesktopShortcut = useCallback(async () => {
     const res = await window.aihub?.createDesktopShortcut();
@@ -1564,6 +1588,31 @@ export default function App() {
               showDispatchPanel={showDispatchPanel}
               testingAll={testingAll}
               webviewPreloadUrl={webviewPreloadUrl}
+              dockedChromeIds={dockedChromeIds}
+              suppressDockedChrome={
+                activeTab !== 'workspace' ||
+                skillsOpen ||
+                teamSkillsOpen ||
+                toolboxOpen ||
+                commandOpen ||
+                aiButlerOpen ||
+                desktopAiOpen ||
+                translateOpen ||
+                groupChatOpen ||
+                newAccountOpen ||
+                cookieOpen ||
+                Boolean(editingAccount) ||
+                Boolean(proxyTargetAccount) ||
+                Boolean(updateModalData)
+              }
+              dockSyncTick={dockSyncTick}
+              onSetAccountDocked={(id, docked) => {
+                setDockedChromeIds((prev) => (docked ? Array.from(new Set([...prev, id])) : prev.filter((x) => x !== id)));
+                setState((prev) => ({
+                  ...prev,
+                  accounts: prev.accounts.map((a) => (a.id === id ? { ...a, preferDockedChrome: docked } : a))
+                }));
+              }}
               onFocusAccount={setFocusedAccountId}
               onReloadFocused={() => {
                 if (focusedAccountId) webviewHandlesRef.current.get(focusedAccountId)?.reload();
