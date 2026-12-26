@@ -628,7 +628,13 @@ export const GroupChatHubView: React.FC<Props> = ({
                       onClick={() => setMentionId(isMentioned ? null : id)}
                       title="点击 @单独向这位模型发言"
                     >
-                      <BeanAvatar variant={acc.avatarVariant ?? idx} size={18} online={isOpen} />
+                      <BeanAvatar
+                        variant={acc.avatarVariant ?? idx}
+                        size={18}
+                        online={isOpen}
+                        platform={acc.platform}
+                        isMaster={acc.isMaster}
+                      />
                       <span>@{acc.name}</span>
                     </button>
                     <button

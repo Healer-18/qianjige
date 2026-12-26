@@ -193,7 +193,13 @@ export const AccountSidebar: React.FC<Props> = ({
             >
               {/* 左侧萌系小豆人 + 延迟胶囊 */}
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                <BeanAvatar variant={acc.avatarVariant ?? index} size={34} online={isOpen} />
+                <BeanAvatar
+                  variant={acc.avatarVariant ?? index}
+                  size={34}
+                  online={isOpen}
+                  platform={acc.platform}
+                  isMaster={acc.isMaster}
+                />
                 {acc.latency ? (
                   <span className={`latency-tag ${getLatencyClass(acc.latency)}`}>{acc.latency}ms</span>
                 ) : (

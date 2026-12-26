@@ -560,7 +560,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         onMouseDown={startDrag}
         style={isFloating ? { cursor: 'grab' } : undefined}
       >
-        <BeanAvatar variant={account.avatarVariant ?? index} size={22} online />
+        <BeanAvatar
+          variant={account.avatarVariant ?? index}
+          size={22}
+          online
+          platform={account.platform}
+          isMaster={account.isMaster}
+        />
         <span
           style={{
             fontWeight: 700,
