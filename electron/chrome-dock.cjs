@@ -286,7 +286,7 @@ public static class QianJiDockWin32 {
     }
     HideAllLocked();
     foreach (IntPtr h in list) {
-      if (h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h)) ShowWindow(h, 0);
+      HideWindow(h);
     }
   }
 
@@ -551,8 +551,22 @@ public static class QianJiDockWin32 {
     lock (_lockObj) {
       _lockedRects.Remove(hWnd);
     }
+    uint targetPid = 0;
+    GetWindowThreadProcessId(hWnd, out targetPid);
     if (IsWindowVisible(hWnd)) {
       ShowWindow(hWnd, 0); // SW_HIDE
+    }
+    // Also hide Chrome StatusBubble (stuck hover URL bar) & tooltip popups belonging to this isolated profile PID
+    if (targetPid > 0) {
+      EnumWindows((w, l) => {
+        if (w == hWnd || !IsWindowVisible(w)) return true;
+        uint p = 0;
+        GetWindowThreadProcessId(w, out p);
+        if (p == targetPid) {
+          ShowWindow(w, 0);
+        }
+        return true;
+      }, IntPtr.Zero);
     }
   }
 
@@ -563,9 +577,7 @@ public static class QianJiDockWin32 {
       _lockedRects.Clear();
     }
     foreach (IntPtr h in targets) {
-      if (h != IntPtr.Zero && IsWindow(h) && IsWindowVisible(h)) {
-        ShowWindow(h, 0);
-      }
+      HideWindow(h);
     }
   }
 
