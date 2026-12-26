@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppWindow,
   ArrowLeft,
+  ArrowRight,
   Building2,
   Camera,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   Languages,
   MessageSquareText,
   Moon,
+  PanelLeft,
   PanelRight,
   Pin,
   RefreshCw,
@@ -64,6 +66,8 @@ interface Props {
   layoutMode: LayoutMode;
   globalZoom: number;
   showDispatchPanel: boolean;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   testingAll: boolean;
   webviewPreloadUrl: string;
   dockedChromeIds?: string[];
@@ -209,9 +213,12 @@ function buildApplyTranslationScript(translated: string[]): string {
   })();`;
 }
 
-// 精准检测当前隔离窗口登录状态、自动抓取账户设置的真实个人头像，并按 Muse 官方「设置 → 通用 → 使用情况」弹窗精准解析真实用量
-const READ_QUOTA_SCRIPT = String.raw`(() => {
+// 精准检测当前隔离窗口真实登录状态、通过官方前端同源接口+专属DOM区域抓取真实个人头像与设定昵称/ID，并精准解析 Muse 官方使用情况真实用量
+const READ_QUOTA_SCRIPT = String.raw`(async () => {
   const url = (location.href || '').toLowerCase();
+  const host = (location.hostname || '').toLowerCase();
+  const vw = window.innerWidth || 1200;
+  const vh = window.innerHeight || 800;
   const fullText = document.body?.innerText || '';
   const bodyHead = fullText.slice(0, 6000);
   const hasChatBox = Boolean(
@@ -219,9 +226,28 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
   );
   const isLoginUrl = /\/login|\/sign[_-]?in|\/auth\/|accounts\.google\.com|auth\.meta\.com/.test(url);
   const hasBigLoginForm = Boolean(document.querySelector('input[type="password"]')) || (
-    /log in or create an account|sign in to continue|登录或创建账户|扫码登录/i.test(bodyHead) && !hasChatBox
+    /log in or create an account|sign in to continue|登录或创建账户|扫码登录|打开「?抖音APP」?点击左上角|验证码登录/i.test(bodyHead)
   );
-  const loggedIn = !isLoginUrl && !hasBigLoginForm && (hasChatBox || document.cookie.length > 20 || bodyHead.length > 160);
+
+  // 严格检测页面顶栏/侧栏是否仍显示明显的「登录 / 立即登录 / Sign in / Log in」按钮（防止未登录的抖音/B站/小红书/YouTube 误抓广告图或视频封面作头像！）
+  let hasCornerLoginBtn = false;
+  try {
+    const btns = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+    for (const b of btns) {
+      const txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!/^(登录|立即登录|登录\/注册|登录或注册|注册\/登录|Sign in|Log in|Sign up)$/i.test(txt)) continue;
+      const r = b.getBoundingClientRect();
+      if (r.width < 24 || r.height < 16 || r.width > 220 || r.height > 70) continue;
+      const inTopBar = r.top >= 0 && r.top < 100 && r.left > vw * 0.65;
+      const inLeftBar = r.left >= 0 && r.left < 260 && r.bottom > vh - 140;
+      if (inTopBar || inLeftBar) {
+        hasCornerLoginBtn = true;
+        break;
+      }
+    }
+  } catch {}
+
+  let loggedIn = !isLoginUrl && !hasBigLoginForm && !hasCornerLoginBtn && (hasChatBox || document.cookie.length > 20 || bodyHead.length > 160);
 
   let hasUsagePanel = false;
   let percent = undefined;
@@ -289,22 +315,127 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
     if (detailParts.length > 0) resetAt = detailParts.join(' · ');
   }
 
-  // 自动抓取当前已登录账号设置的真实个人头像与设定名称（通吃 <img> / <canvas> / <video> / CSS背景图，优先精准锁定 Muse 右侧栏大圆头像及正下方名称）
+  // 全平台精准抓取当前已登录账号的真实个人头像与设定昵称/ID（按平台专属区域精确提取，严防抓到视频流封面或「作品/推荐/投稿」等导航词！）
   let avatarUrl = undefined;
   let avatarRect = undefined;
   let profileName = undefined;
   if (loggedIn) {
     try {
-      const vw = window.innerWidth || 1200;
-      const vh = window.innerHeight || 800;
-      const INVALID_NAMES = /^(已连接|空闲中|在线|离线|连接中|编辑|设置|通用|登录|注册|首页|发现|消息|搜索|聊天|主聊天|频道|全部|升级|帮助|更多|返回|关闭|取消|确定|connected|idle|online|offline|busy|thinking|edit|settings|general|login|sign in|home|chat|search|upgrade|more|profile|account)$/i;
+
+      const INVALID_NAMES = /^(已连接|空闲中|在线|离线|连接中|等待价格更新|编辑|设置|通用|登录|注册|首页|发现|消息|搜索|聊天|主聊天|旁聊|频道|全部|升级|帮助|更多|返回|关闭|取消|确定|作品|我的作品|笔记|我的笔记|个人主页|我的|精选|推荐|关注|粉丝|朋友|直播|放映厅|通知|投稿|充钻石|客户端|壁纸|创作中心|创作者中心|收藏|历史|喜欢|我的喜欢|我的收藏|观看历史|稍后再看|我的预约|我的订单|下载|评论|分享|点赞|热搜|动态|大会员|番剧|游戏|音乐|舞蹈|知识|科技|美食|娱乐|新闻|视频|图文|发布|退出登录|保存登录信息|AI抖音|新对话|发起新对话|个人中心|账号|设置中心|免费版|专业版|connected|idle|online|offline|busy|thinking|edit|settings|general|login|sign in|sign up|home|explore|following|friends|live|chat|new chat|search|upgrade|more|profile|account|messages|notifications|upload|works|videos|likes|favorites|history|download|log out|logout|free|pro|plus)$/i;
       const cleanName = (s) => {
         const t = (s || '').replace(/\s+/g, ' ').trim();
-        if (!t || t.length < 1 || t.length > 26) return '';
+        if (!t || t.length < 1 || t.length > 24) return '';
         if (INVALID_NAMES.test(t)) return '';
-        if (/^https?:\/\//i.test(t) || /^\d+$/.test(t) || /ms$|%$|词元|预定任务/.test(t)) return '';
+        if (/[。！？]$/.test(t) || (t.length > 8 && /[，。！？；,!?]/.test(t))) return '';
+        if (/^https?:\/\//i.test(t) || /^\d+$/.test(t) || /^[\d.,]+\s*[万亿kKmM]?$/.test(t)) return '';
+        if (/ms$|%$|词元|预定任务|播放量|条评论|人点赞|关注\s*\d+|粉丝\s*\d+|客户端登录/.test(t)) return '';
         return t;
       };
+
+      // 0. 优先读取同源登录接口 / 前端本地缓存（抖音/B站/小红书/ChatGPT/今日头条无需悬停，秒拿 100% 真实昵称与头像！）
+      const nowTs = Date.now();
+      const cache = window.__qjUserProfileCache;
+      if (cache && cache.host === host && nowTs - cache.ts < 18000) {
+        if (cache.guest === true) loggedIn = false;
+        if (cache.name) profileName = cache.name;
+        if (cache.avatar) avatarUrl = cache.avatar;
+      } else {
+        let apiName = '';
+        let apiAvatar = '';
+        let apiGuest = false;
+        try {
+          if (host.includes('douyin.com')) {
+            // 先查 localStorage 缓存的当前登录用户信息（零网络开销）
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i) || '';
+              if (!/user|profile|account|info/i.test(k)) continue;
+              const rawVal = localStorage.getItem(k) || '';
+              if (rawVal.length < 20 || rawVal.length > 40000 || !rawVal.includes('nickname')) continue;
+              try {
+                const mN = rawVal.match(/"nickname"\s*:\s*"([^"\\]{1,30})"/);
+                const mA = rawVal.match(/"avatar(?:_thumb|Thumb|Larger|Medium)?[^"]*":\s*(?:"(https?:\/\/[^"]+)"|\{[^}]*"url_list"\s*:\s*\["(https?:\/\/[^"]+)")/);
+                if (mN && cleanName(mN[1])) {
+                  apiName = cleanName(mN[1]);
+                  if (mA) apiAvatar = mA[1] || mA[2] || '';
+                  break;
+                }
+              } catch {}
+            }
+            // 同源拉取抖音官方登录资料接口（复用本页已登录 Cookie，秒获真实昵称如 Y..）
+            if (!apiName) {
+              const apiUrl = host.includes('creator.douyin.com')
+                ? '/janus/douyin/creator/data/user/info'
+                : '/aweme/v1/web/user/profile/self/?device_platform=webapp&aid=6383';
+              const r = await fetch(apiUrl, { credentials: 'include' });
+              if (r.ok) {
+                const j = await r.json();
+                const u = j?.user || j?.user_profile || j?.data?.user || j?.data;
+                const nm = cleanName(u?.nickname || u?.nick_name || u?.name || '');
+                if (nm) apiName = nm;
+                const av = u?.avatar_thumb?.url_list?.[0] || u?.avatar_url || u?.avatar || '';
+                if (av && /^https?:\/\//i.test(av)) apiAvatar = av;
+              }
+            }
+          } else if (host.includes('bilibili.com')) {
+            const r = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' });
+            if (r.ok) {
+              const j = await r.json();
+              if (j?.data?.isLogin === false) apiGuest = true;
+              else if (j?.data?.isLogin) {
+                apiName = cleanName(j.data.uname || '');
+                if (j.data.face && /^https?:\/\//i.test(j.data.face)) apiAvatar = j.data.face;
+              }
+            }
+          } else if (host.includes('xiaohongshu.com')) {
+            const stUser = window.__INITIAL_STATE__?.user?.userInfo?._rawValue || window.__INITIAL_STATE__?.user?.userInfo;
+            if (stUser) {
+              if (stUser.guest) apiGuest = true;
+              else {
+                apiName = cleanName(stUser.nickname || '');
+                if (stUser.images && /^https?:\/\//i.test(stUser.images)) apiAvatar = stUser.images;
+              }
+            }
+            if (!apiName && !apiGuest) {
+              const r = await fetch('https://edith.xiaohongshu.com/api/sns/web/v2/user/me', { credentials: 'include' });
+              if (r.ok) {
+                const j = await r.json();
+                if (j?.data?.guest) apiGuest = true;
+                else if (j?.data) {
+                  apiName = cleanName(j.data.nickname || '');
+                  if (j.data.images && /^https?:\/\//i.test(j.data.images)) apiAvatar = j.data.images;
+                }
+              }
+            }
+          } else if (host.includes('chatgpt.com') || host.includes('chat.openai.com')) {
+            const r = await fetch('/api/auth/session', { credentials: 'include' });
+            if (r.ok) {
+              const j = await r.json();
+              if (!j?.user) apiGuest = true;
+              else {
+                apiName = cleanName(j.user.name || (j.user.email || '').split('@')[0]);
+                if (j.user.image && /^https?:\/\//i.test(j.user.image)) apiAvatar = j.user.image;
+              }
+            }
+          } else if (host.includes('toutiao.com')) {
+            const r = await fetch('/api/pc/user/info/', { credentials: 'include' });
+            if (r.ok) {
+              const j = await r.json();
+              const u = j?.data;
+              if (u?.name) apiName = cleanName(u.name);
+              if (u?.avatar_url && /^https?:\/\//i.test(u.avatar_url)) apiAvatar = u.avatar_url;
+            }
+          }
+        } catch {}
+        window.__qjUserProfileCache = { host, ts: nowTs, name: apiName, avatar: apiAvatar, guest: apiGuest };
+        if (apiGuest) loggedIn = false;
+        if (apiName) profileName = apiName;
+        if (apiAvatar) avatarUrl = apiAvatar;
+      }
+
+      if (!loggedIn) {
+        return { loggedIn: false, hasUsagePanel, percent, remaining, resetAt };
+      }
 
       const isCircularNode = (el) => {
         let cur = el;
@@ -321,66 +452,37 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
         return false;
       };
 
-      const candidates = [];
-      const nodes = Array.from(document.querySelectorAll('img, canvas, video, [style*="background-image"]'));
-      for (const el of nodes) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width < 26 || rect.height < 26 || rect.width > 220 || rect.height > 220) continue;
-        if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
-        const ratio = rect.width / rect.height;
-        if (ratio < 0.76 || ratio > 1.32) continue;
-
-        let src = '';
+      const isValidImg = (el, minSize = 22, maxSize = 200) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < minSize || r.height < minSize || r.width > maxSize || r.height > maxSize) return false;
+        if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) return false;
+        const ratio = r.width / r.height;
+        if (ratio < 0.76 || ratio > 1.32) return false;
         if (el.tagName === 'IMG') {
-          src = el.currentSrc || el.src || '';
-          if (!src || src.startsWith('data:image/svg') || !el.complete || el.naturalWidth < 24) continue;
-        } else if (el.tagName === 'VIDEO') {
-          if (el.readyState < 2) continue;
-        } else if (el.tagName !== 'CANVAS') {
-          const bg = getComputedStyle(el).backgroundImage || '';
-          const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
-          if (!m || m[1].startsWith('data:image/svg')) continue;
-          src = m[1];
+          const src = el.currentSrc || el.src || '';
+          if (!src || src.startsWith('data:image/svg') || !el.complete || el.naturalWidth < 20) return false;
+          return true;
         }
+        if (el.tagName === 'VIDEO') return el.readyState >= 2;
+        if (el.tagName === 'CANVAS') return true;
+        const bg = getComputedStyle(el).backgroundImage || '';
+        const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+        return Boolean(m && !m[1].startsWith('data:image/svg'));
+      };
 
-        const isRound = isCircularNode(el);
-        const clsStr = typeof el.className === 'string' ? el.className : '';
-        const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + clsStr).toLowerCase();
-        const hasKeyword = /avatar|profile|头像|user|muse|portrait|character/.test(altClass);
-        const inRightProfile = rect.left > vw * 0.62 && rect.top < 360 && rect.width >= 56;
-        const inHeaderOrCorner = rect.top < 110 || rect.left < 160 || rect.bottom > vh - 110;
-
-        if (!isRound && !hasKeyword && !inRightProfile) continue;
-        if (!inRightProfile && !inHeaderOrCorner && !hasKeyword) continue;
-
-        let score = 0;
-        if (inRightProfile) score += 60;
-        if (isRound) score += 35;
-        if (hasKeyword) score += 30;
-        if (rect.width >= 64 && rect.width <= 165) score += 20;
-        if (inHeaderOrCorner) score += 15;
-        if (el.tagName === 'IMG') score += 8;
-
-        candidates.push({ el, rect, src, score });
-      }
-
-      candidates.sort((a, b) => b.score - a.score);
-      const best = candidates[0];
-      if (best) {
-        avatarRect = {
-          x: best.rect.left,
-          y: best.rect.top,
-          width: best.rect.width,
-          height: best.rect.height
-        };
-        if (best.el.tagName === 'IMG' || best.el.tagName === 'CANVAS' || best.el.tagName === 'VIDEO') {
+      const extractAvatarFromEl = (el) => {
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        avatarRect = { x: r.left, y: r.top, width: r.width, height: r.height };
+        if (el.tagName === 'IMG' || el.tagName === 'CANVAS' || el.tagName === 'VIDEO') {
           try {
             const c = document.createElement('canvas');
             c.width = 96;
             c.height = 96;
             const ctx = c.getContext('2d');
             if (ctx) {
-              ctx.drawImage(best.el, 0, 0, 96, 96);
+              ctx.drawImage(el, 0, 0, 96, 96);
               const dataUrl = c.toDataURL('image/png');
               if (dataUrl && dataUrl.length > 350 && dataUrl.length < 180000) {
                 avatarUrl = dataUrl;
@@ -388,49 +490,255 @@ const READ_QUOTA_SCRIPT = String.raw`(() => {
             }
           } catch {}
         }
-        if (!avatarUrl && best.src && (best.src.startsWith('http://') || best.src.startsWith('https://'))) {
-          avatarUrl = best.src;
+        if (!avatarUrl) {
+          let src = el.tagName === 'IMG' ? (el.currentSrc || el.src || '') : '';
+          if (!src) {
+            const bg = getComputedStyle(el).backgroundImage || '';
+            const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+            if (m) src = m[1];
+          }
+          if (src && (src.startsWith('http://') || src.startsWith('https://'))) {
+            avatarUrl = src;
+          }
+        }
+      };
+
+      const findFirstValidTextIn = (container) => {
+        if (!container) return '';
+        const w = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        let n;
+        let cnt = 0;
+        while ((n = w.nextNode()) && cnt < 80) {
+          cnt++;
+          const txt = cleanName(n.nodeValue);
+          if (txt) return txt;
+        }
+        return '';
+      };
+
+      // 只有在上面同源接口还没同时拿到头像和昵称时，再走各平台专属 DOM 抓取补充
+      let pickedEl = null;
+
+      // 1. 抖音 & 抖音创作者中心专属精准抓取：绝不误抓视频流里的作者头像或「作品/精选/投稿」
+      if ((!avatarUrl || !profileName) && host.includes('douyin.com')) {
+        if (host.includes('creator.douyin.com')) {
+          const avs = Array.from(document.querySelectorAll('img')).filter((im) => {
+            const r = im.getBoundingClientRect();
+            return r.top >= 0 && r.top < 86 && r.left > vw * 0.80 && isValidImg(im, 22, 64) && isCircularNode(im);
+          });
+          avs.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
+          if (avs[0]) pickedEl = avs[0];
+          const nickEl = document.querySelector('[class*="name"], [class*="nickname"], [class*="user-name"]');
+          const nm = cleanName(nickEl?.textContent || '');
+          if (nm) profileName = nm;
+        }
+        // 1a. 若右上角个人资料浮层已展开（含「关注」「粉丝」「退出登录」），精准抓浮层内的真实头像与昵称（如 Y..）
+        const divs = Array.from(document.querySelectorAll('div, section'));
+        let popover = null;
+        let smallestArea = Infinity;
+        for (const d of divs) {
+          const r = d.getBoundingClientRect();
+          if (r.width < 180 || r.width > 520 || r.height < 140 || r.height > 760) continue;
+          if (r.left < vw * 0.45) continue;
+          const t = d.innerText || '';
+          if (/关注\s*\d+/.test(t) && (/粉丝\s*\d+/.test(t) || /退出登录/.test(t))) {
+            const area = r.width * r.height;
+            if (area < smallestArea) {
+              smallestArea = area;
+              popover = d;
+            }
+          }
+        }
+        if (popover) {
+          const popImgs = Array.from(popover.querySelectorAll('img')).filter((im) => isValidImg(im, 28, 120) && isCircularNode(im));
+          if (popImgs[0]) {
+            pickedEl = popImgs[0];
+            const avR = pickedEl.getBoundingClientRect();
+            const tw = document.createTreeWalker(popover, NodeFilter.SHOW_TEXT);
+            let tn;
+            while ((tn = tw.nextNode())) {
+              const txt = cleanName(tn.nodeValue);
+              if (!txt) continue;
+              const pr = tn.parentElement?.getBoundingClientRect();
+              if (!pr) continue;
+              // 紧邻浮层头像右侧且位于上半区的第一条非黑名单文本就是真实昵称
+              if (pr.left >= avR.right - 8 && pr.top >= avR.top - 12 && pr.top <= avR.bottom + 14) {
+                profileName = txt;
+                break;
+              }
+            }
+          }
+        }
+        // 1b. 若正在个人主页 /user/self
+        if (!pickedEl && location.pathname.startsWith('/user/self')) {
+          const h1 = document.querySelector('h1');
+          const nm = cleanName(h1?.textContent || '');
+          if (nm) profileName = nm;
+          const selfAv = Array.from(document.querySelectorAll('img')).find((im) => {
+            const r = im.getBoundingClientRect();
+            return r.top < 260 && r.left < vw * 0.4 && isValidImg(im, 60, 180) && isCircularNode(im);
+          });
+          if (selfAv) pickedEl = selfAv;
+        }
+        // 1c. 兜底只取右上角顶栏圆形用户头像（x > 85% 且 y < 80px），绝不乱抓视频卡片或导航文字
+        if (!pickedEl && !avatarUrl) {
+          const headerAvs = Array.from(document.querySelectorAll('header img, img')).filter((im) => {
+            const r = im.getBoundingClientRect();
+            return r.top >= 0 && r.top < 80 && r.left > vw * 0.85 && isValidImg(im, 24, 56) && isCircularNode(im);
+          });
+          headerAvs.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
+          if (headerAvs[0]) pickedEl = headerAvs[0];
+        }
+      }
+      // 2. X / Twitter 专属：左下角账号切换器（100% 精准真实头像与用户名）
+      else if (host.includes('x.com') || host.includes('twitter.com')) {
+        const sw = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+        if (sw) {
+          const im = sw.querySelector('img');
+          if (im && isValidImg(im, 24, 80)) pickedEl = im;
+          const spans = Array.from(sw.querySelectorAll('span'));
+          for (const sp of spans) {
+            const txt = cleanName(sp.textContent || '');
+            if (txt && !txt.startsWith('@')) {
+              profileName = txt;
+              break;
+            }
+          }
+          if (!profileName) {
+            const at = spans.find((sp) => /^@[A-Za-z0-9_]+$/.test((sp.textContent || '').trim()));
+            if (at) profileName = (at.textContent || '').trim();
+          }
+        }
+      }
+      // 3. B站专属：右上角头像 + 浮层/主页昵称
+      else if (host.includes('bilibili.com')) {
+        const im = document.querySelector('.header-avatar-wrap img, .bili-avatar img');
+        if (im && isValidImg(im, 24, 90)) pickedEl = im;
+        const nickEl = document.querySelector('.v-popover-content .nickname-item, .avatar-panel-popover .nickname-item, #h-name');
+        const nm = cleanName(nickEl?.textContent || '');
+        if (nm) profileName = nm;
+      }
+      // 4. 小红书专属：左侧栏个人入口头像 + 主页昵称
+      else if (host.includes('xiaohongshu.com')) {
+        const im = document.querySelector('a[href*="/user/profile/"] img, .side-bar img.avatar-img');
+        if (im && isValidImg(im, 22, 80)) pickedEl = im;
+        const nickEl = document.querySelector('.user-info .user-name, .info-part .user-name');
+        const nm = cleanName(nickEl?.textContent || '');
+        if (nm) profileName = nm;
+      }
+      // 5. YouTube 专属：右上角 #avatar-btn + 展开菜单频道名
+      else if (host.includes('youtube.com')) {
+        const im = document.querySelector('button#avatar-btn img, #avatar-btn img');
+        if (im && isValidImg(im, 24, 70)) pickedEl = im;
+        const nickEl = document.querySelector('#account-name, #channel-handle');
+        const nm = cleanName(nickEl?.textContent || '');
+        if (nm) profileName = nm;
+      }
+      // 6. TikTok 专属：右上角个人头像
+      else if (host.includes('tiktok.com')) {
+        const im = document.querySelector('[data-e2e="profile-icon"] img');
+        if (im && isValidImg(im, 24, 70)) pickedEl = im;
+        const nickEl = document.querySelector('[data-e2e="user-subtitle"], [data-e2e="user-title"]');
+        const nm = cleanName(nickEl?.textContent || '');
+        if (nm) profileName = nm;
+      }
+      // 7. ChatGPT / Claude / 今日头条专属
+      else if (host.includes('chatgpt.com') || host.includes('openai.com') || host.includes('claude.ai')) {
+        const btn = document.querySelector('[data-testid="profile-button"], [data-testid="user-menu-button"]');
+        if (btn) {
+          const im = btn.querySelector('img');
+          if (im && isValidImg(im, 20, 64)) pickedEl = im;
+          const nm = findFirstValidTextIn(btn);
+          if (nm) profileName = nm;
+        }
+      } else if (host.includes('toutiao.com')) {
+        const im = document.querySelector('.user-icon img, .avatar img, .auth-avatar img');
+        if (im && isValidImg(im, 22, 80)) pickedEl = im;
+        const nickEl = document.querySelector('.user-name, .auth-name');
+        const nm = cleanName(nickEl?.textContent || '');
+        if (nm) profileName = nm;
+      }
+
+      // 8. Muse 专属 & 其他 AI 平台（DeepSeek / 豆包 / Kimi / Grok / 通义千问等）：严格限定角落/侧栏，禁止扫主内容区
+      if (!pickedEl && !avatarUrl) {
+        const isMuse = host.includes('muse.ai');
+        const candidates = [];
+        const nodes = Array.from(document.querySelectorAll('img, canvas, video, [style*="background-image"]'));
+        for (const el of nodes) {
+          if (!isValidImg(el, 24, isMuse ? 220 : 96)) continue;
+          const rect = el.getBoundingClientRect();
+          const isRound = isCircularNode(el);
+          const clsStr = typeof el.className === 'string' ? el.className : '';
+          const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + clsStr).toLowerCase();
+          const hasKeyword = /avatar|profile|头像|user-icon|portrait/.test(altClass);
+
+          const inMuseRightProfile = isMuse && rect.left > vw * 0.62 && rect.top < 360 && rect.width >= 52;
+          const inTopRightCorner = rect.top >= 0 && rect.top < 86 && rect.left > vw * 0.80;
+          const inBottomLeftCorner = rect.left >= 0 && rect.left < 260 && rect.bottom > vh - 110;
+
+          if (!inMuseRightProfile && !inTopRightCorner && !inBottomLeftCorner) continue;
+          if (!isRound && !hasKeyword && !inMuseRightProfile) continue;
+
+          let score = 0;
+          if (inMuseRightProfile) score += 80;
+          if (inBottomLeftCorner) score += 50;
+          if (inTopRightCorner) score += 45;
+          if (isRound) score += 35;
+          if (hasKeyword) score += 25;
+          if (el.tagName === 'IMG') score += 8;
+          candidates.push({ el, rect, score });
         }
 
-        // 顺着已精准锁定的头像坐标，提取紧挨着头像下方或右侧的账户设定名称（完美适配 Muse 右侧资料栏及主流平台）
-        const avCx = best.rect.left + best.rect.width / 2;
-        const avCy = best.rect.top + best.rect.height / 2;
-        const textCandidates = [];
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let tNode;
-        let scanned = 0;
-        while ((tNode = walker.nextNode()) && scanned < 900) {
-          scanned++;
-          const txt = cleanName(tNode.nodeValue);
-          if (!txt) continue;
-          const parent = tNode.parentElement;
-          if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT'].includes(parent.tagName)) continue;
-          const r = parent.getBoundingClientRect();
-          if (r.width < 6 || r.height < 10 || r.height > 48) continue;
-          const tCx = r.left + r.width / 2;
-          const tCy = r.top + r.height / 2;
-          // 情形 A：位于大头像正下方 0~76px（Muse 右侧资料栏头像正下方的名称）
-          const belowDistY = r.top - best.rect.bottom;
-          const horizAlign = Math.abs(tCx - avCx);
-          if (best.rect.width >= 52 && belowDistY >= -8 && belowDistY <= 76 && horizAlign <= 110) {
-            const fs = parseFloat(getComputedStyle(parent).fontSize) || 14;
-            textCandidates.push({ txt, score: 120 - belowDistY + fs * 2 });
-            continue;
+        candidates.sort((a, b) => b.score - a.score);
+        if (candidates[0]) {
+          pickedEl = candidates[0].el;
+          const bestRect = candidates[0].rect;
+          // 仅对 Muse 右侧大头像正下方 或 左下角个人条右侧提取昵称（顶栏右上角小头像绝不乱扫旁边导航词！）
+          const isMuseRight = isMuse && bestRect.left > vw * 0.62 && bestRect.width >= 52;
+          const isBottomLeft = bestRect.left < 260 && bestRect.bottom > vh - 110;
+          if (!profileName && (isMuseRight || isBottomLeft)) {
+            const avCx = bestRect.left + bestRect.width / 2;
+            const avCy = bestRect.top + bestRect.height / 2;
+            const textCandidates = [];
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            let tNode;
+            let scanned = 0;
+            while ((tNode = walker.nextNode()) && scanned < 700) {
+              scanned++;
+              const txt = cleanName(tNode.nodeValue);
+              if (!txt) continue;
+              const parent = tNode.parentElement;
+              if (!parent || ['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT'].includes(parent.tagName)) continue;
+              const r = parent.getBoundingClientRect();
+              if (r.width < 6 || r.height < 10 || r.height > 48) continue;
+              const tCx = r.left + r.width / 2;
+              const tCy = r.top + r.height / 2;
+              if (isMuseRight) {
+                const belowDistY = r.top - bestRect.bottom;
+                const horizAlign = Math.abs(tCx - avCx);
+                if (belowDistY >= -8 && belowDistY <= 72 && horizAlign <= 110) {
+                  const fs = parseFloat(getComputedStyle(parent).fontSize) || 14;
+                  textCandidates.push({ txt, score: 120 - belowDistY + fs * 2 });
+                }
+              } else if (isBottomLeft) {
+                const rightDistX = r.left - bestRect.right;
+                const vertAlign = Math.abs(tCy - avCy);
+                if (rightDistX >= -4 && rightDistX <= 120 && vertAlign <= 20) {
+                  textCandidates.push({ txt, score: 85 - rightDistX * 0.5 });
+                }
+              }
+            }
+            textCandidates.sort((a, b) => b.score - a.score);
+            if (textCandidates[0]) profileName = textCandidates[0].txt;
           }
-          // 情形 B：位于侧边/顶栏小头像右侧紧邻处（如 ChatGPT / DeepSeek / 抖音 / B站 头像旁的昵称）
-          const rightDistX = r.left - best.rect.right;
-          const vertAlign = Math.abs(tCy - avCy);
-          if (best.rect.width < 64 && rightDistX >= -4 && rightDistX <= 120 && vertAlign <= 24) {
-            textCandidates.push({ txt, score: 85 - rightDistX * 0.5 });
-          }
-        }
-        textCandidates.sort((a, b) => b.score - a.score);
-        if (textCandidates[0]) {
-          profileName = textCandidates[0].txt;
         }
       }
 
-      // 通用兜底：谷歌邮箱 / Google 账号按钮的 aria-label（例如 "Google 账号：张三 (xxx@gmail.com)"）
+      if (pickedEl) {
+        extractAvatarFromEl(pickedEl);
+      }
+
+      // 通用兜底：Google 账号按钮的 aria-label（例如 "Google 账号：张三 (xxx@gmail.com)"）
       if (!profileName) {
         const gBtn = document.querySelector('a[aria-label*="Google"][aria-label*="@"], button[aria-label*="Google"][aria-label*="@"]');
         const al = gBtn?.getAttribute('aria-label') || '';
@@ -500,13 +808,16 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   onRegisterHandle
 }) => {
   const webviewRef = useRef<any>(null);
+  const subWebviewRef = useRef<any>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [subZoom, setSubZoom] = useState(0.88);
   const [manualOptOut, setManualOptOut] = useState(false);
   const autoTriggeredRef = useRef(false);
   const [urlInput, setUrlInput] = useState(account.url);
 
-  // 谷歌邮箱 / Gemini 及已启用融合模式的账号直接一步走正版 Chrome 无边框融合（不挂载旧受限登录页，彻底杜绝残留旧登录窗和输两次邮箱）
-  const isDirectGooglePlatform = account.platform === '谷歌邮箱' || account.platform === 'Gemini';
+  // 谷歌邮箱默认直接走正版 Chrome 融合窗；Gemini 仅在未明确切回内嵌（preferDockedChrome !== false）时默认走融合窗，导入 Cookie 后自动永久走内嵌模式直接全自动进群聊
+  const isDirectGooglePlatform =
+    account.platform === '谷歌邮箱' || (account.platform === 'Gemini' && account.preferDockedChrome !== false);
   const useChromeEngine =
     isDockedChrome || (!manualOptOut && (isDirectGooglePlatform || Boolean(account.preferDockedChrome)));
 
@@ -636,13 +947,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     let autoTimer: any = null;
     let usagePollTimer: any = null;
     let lastQuotaSig = '';
-    let hasCapturedAvatar = Boolean(account.avatarUrl);
-    let hasCapturedName = false;
 
     const resolveAvatarData = async (info: QuotaDetectedInfo): Promise<QuotaDetectedInfo> => {
       if (!info) return info;
       if (info.avatarUrl && info.avatarUrl.startsWith('data:image/')) {
-        hasCapturedAvatar = true;
         return info;
       }
       if ((info.avatarUrl || info.avatarRect) && window.aihub?.fetchAvatarDataUrl) {
@@ -655,7 +963,6 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
             rect: info.avatarRect
           });
           if (res?.ok && res.dataUrl) {
-            hasCapturedAvatar = true;
             return { ...info, avatarUrl: res.dataUrl };
           }
         } catch {}
@@ -666,8 +973,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     const emitQuotaIfChanged = async (rawInfo: QuotaDetectedInfo | null | undefined) => {
       if (!rawInfo) return;
       const info = await resolveAvatarData(rawInfo);
-      if (info.profileName) hasCapturedName = true;
-      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.profileName ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 48) : ''}`;
+      const avatarSig = info.avatarUrl ? `${info.avatarUrl.length}:${info.avatarUrl.slice(-36)}` : '';
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.profileName ?? ''}|${avatarSig}`;
       if (sig === lastQuotaSig) return;
       if (info.hasUsagePanel || info.loggedIn || info.avatarUrl || info.profileName) {
         lastQuotaSig = sig;
@@ -772,25 +1079,20 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
 
-    // 轻量巡检：自动捕获 Muse 官方「设置 -> 通用 -> 使用情况」真实额度，以及延迟加载出来的个人真实头像
+    // 轻量巡检：自动捕获 Muse 官方使用情况真实额度，以及各平台实时展开的真实头像与账户昵称（如抖音悬停右上角弹出 Y.. 资料卡时自动秒更新）
     usagePollTimer = setInterval(() => {
       try {
         const curUrl = (wv.getURL?.() || '').toLowerCase();
         if (!curUrl || curUrl === 'about:blank') return;
-        if (account.category !== 'ai' && hasCapturedAvatar && hasCapturedName) return;
         wv.executeJavaScript(READ_QUOTA_SCRIPT)
           .then((info: QuotaDetectedInfo) => {
-            if (
-              info?.hasUsagePanel ||
-              (!hasCapturedAvatar && (info?.avatarUrl || info?.avatarRect)) ||
-              (!hasCapturedName && info?.profileName)
-            ) {
+            if (info?.hasUsagePanel || info?.avatarUrl || info?.avatarRect || info?.profileName) {
               emitQuotaIfChanged(info);
             }
           })
           .catch(() => {});
       } catch {}
-    }, 2400);
+    }, 2600);
 
     const onWillNavigate = (e: any) => {
       const nextUrl = String(e?.url || '');
@@ -1162,20 +1464,75 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         {subpageUrl && (
           <div className="subpage-overlay">
             <div className="subpage-bar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
                 <button className="btn btn-primary btn-sm" onClick={() => setSubpageUrl(null)}>
-                  <ArrowLeft size={12} /> 返回原列表（保留滚动条）
+                  <ArrowLeft size={12} /> 返回原列表
                 </button>
-                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <button
+                  className="mini-icon-btn"
+                  title="向左平移宽屏页面（也可用 Shift+滚轮）"
+                  onClick={() => {
+                    try {
+                      subWebviewRef.current?.executeJavaScript('window.scrollBy({ left: -240, behavior: "smooth" })');
+                    } catch {}
+                  }}
+                >
+                  <ArrowLeft size={12} />
+                </button>
+                <button
+                  className="mini-icon-btn"
+                  title="向右平移宽屏页面（也可用 Shift+滚轮）"
+                  onClick={() => {
+                    try {
+                      subWebviewRef.current?.executeJavaScript('window.scrollBy({ left: 240, behavior: "smooth" })');
+                    } catch {}
+                  }}
+                >
+                  <ArrowRight size={12} />
+                </button>
+                <div className="zoom-chip" title="缩小比例可一屏看全抖音创作者中心等宽页面">
+                  <button
+                    onClick={() => {
+                      const next = Math.max(0.6, Number((subZoom - 0.1).toFixed(2)));
+                      setSubZoom(next);
+                      try { subWebviewRef.current?.setZoomFactor(next); } catch {}
+                    }}
+                  >
+                    -
+                  </button>
+                  <span style={{ minWidth: 30, textAlign: 'center', fontWeight: 700 }}>{Math.round(subZoom * 100)}%</span>
+                  <button
+                    onClick={() => {
+                      const next = Math.min(1.2, Number((subZoom + 0.1).toFixed(2)));
+                      setSubZoom(next);
+                      try { subWebviewRef.current?.setZoomFactor(next); } catch {}
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {subpageUrl}
                 </span>
               </div>
-              <button className="mini-icon-btn" onClick={() => setSubpageUrl(null)}>
+              <button className="mini-icon-btn" title="在系统浏览器打开" onClick={() => window.aihub?.openExternal(subpageUrl)}>
+                <ExternalLink size={12} />
+              </button>
+              <button className="mini-icon-btn" title="关闭子页" onClick={() => setSubpageUrl(null)}>
                 <X size={14} />
               </button>
             </div>
-            <div style={{ flex: 1, background: '#fff' }}>
+            <div style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', background: '#fff', overflow: 'hidden' }}>
               <webview
+                ref={(el: any) => {
+                  subWebviewRef.current = el;
+                  if (el && !el.__qjSubBound) {
+                    el.__qjSubBound = true;
+                    el.addEventListener('dom-ready', () => {
+                      try { el.setZoomFactor(subZoom); } catch {}
+                    });
+                  }
+                }}
                 src={subpageUrl}
                 partition={account.partition}
                 preload={webviewPreloadUrl || undefined}
@@ -1199,6 +1556,8 @@ export const WorkspaceArea: React.FC<Props> = ({
   layoutMode,
   globalZoom,
   showDispatchPanel,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   testingAll,
   webviewPreloadUrl,
   dockedChromeIds = [],
@@ -1285,6 +1644,16 @@ export const WorkspaceArea: React.FC<Props> = ({
       <div className="workspace-subbar">
         {/* 左侧状态与快捷控制 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          {onToggleSidebar && (
+            <button
+              className="mini-icon-btn"
+              title={sidebarCollapsed ? '展开左侧账号列表' : '收起左侧账号列表，给右侧宽屏网页腾出 +254px 宽度'}
+              onClick={onToggleSidebar}
+              style={sidebarCollapsed ? { color: 'var(--accent)', background: 'var(--accent-soft)' } : undefined}
+            >
+              <PanelLeft size={13} />
+            </button>
+          )}
           <button
             className="mini-icon-btn"
             title="立即刷新当前聚焦窗口"

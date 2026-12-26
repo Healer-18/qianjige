@@ -1,12 +1,12 @@
 {
-  "version": "2.0.6",
-  "title": "千机阁 v2.0.6 · 永久锁定用户数据目录（覆盖更新 100% 保留登录态与设置，自动找回旧版数据）",
+  "version": "2.0.7",
+  "title": "千机阁 v2.0.7 · 彻底屏蔽私有协议弹窗 + 全平台精准头像昵称 + 宽屏平移与 AI 无感切内嵌",
   "publishedAt": "2026-12-26",
-  "notes": "### 千机阁 v2.0.6 重要保护更新\n\n- **永久锁定跨版本统一用户数据目录**：无论从免安装版、绿色版还是正式安装版升级，软件自动优先识别并永久锁定原有历史数据目录（兼容 `aihub-studio` / `qianjige-studio` / `千机阁`），**覆盖更新 100% 保留全部账号登录态、Cookie、Chrome 融合资料、代理池、群聊与笔记**\n- **自动找回刚才更新丢失的旧登录信息**：此前从免安装版覆盖安装正式版后看不到旧账号的用户，升级到 v2.0.6 后重启软件即可自动找回全部原登录态与设置（原数据一直在电脑里未被删除）\n- **安装包明确禁止清理用户数据**：Windows NSIS 安装程序显式开启 `deleteAppDataOnUninstall: false`，全面守护本地隐私与登录状态",
-  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.6",
+  "notes": "### 千机阁 v2.0.7 综合体验升级（无感覆盖更新，100% 保留登录态与设置）\n\n- **彻底拦截抖音/小红书/B站等私有协议探测弹窗**：硬拦截 `bitbrowser://`、`adspower://`、`douyin://` 等外部协议拉起，永不再弹出 Windows「需要使用新应用以打开此链接 / Microsoft Store」烦人窗口\n- **全平台（15+）真实头像与 ID / 昵称精准直读**：新增抖音（含创作者中心）、B站、小红书、ChatGPT、今日头条同源登录信息直读；未登录账号绝不误抓广告/封面当头像，自动过滤「作品/笔记/精选」等菜单词\n- **宽屏网页左右挪动 & 视野全面升级**：修复子页横向滚动条、支持 `Shift + 鼠标滚轮` 左右平移、子页新增 `←`/`→` 平移与独立缩放、工作台左上角新增一键「收起/展开左侧账号列」（+254px 宽屏视野）\n- **AI 账号导入 Cookie 自动切回内嵌模式**：针对 Gemini 等 AI 账号导入 Cookie 后自动关闭融合窗并永久切回内嵌模式（直接支持全自动群聊与自动翻译）；谷歌邮箱等非 AI 谷歌系继续默认走零延迟正版 Chrome 融合窗",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/tag/v2.0.7",
   "downloads": {
-    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Setup-2.0.6.exe",
-    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Mac-2.0.6-arm64.dmg",
-    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.6/QianJiGe-Mac-2.0.6-x64.dmg"
+    "win": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Setup-2.0.7.exe",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Mac-2.0.7-arm64.dmg",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/download/v2.0.7/QianJiGe-Mac-2.0.7-x64.dmg"
   }
 }

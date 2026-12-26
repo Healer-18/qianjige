@@ -65,6 +65,7 @@ export default function App() {
   const [focusedAccountId, setFocusedAccountId] = useState<string | null>('muse-1');
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [showDispatchPanel, setShowDispatchPanel] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isMac, setIsMac] = useState(false);
 
@@ -695,21 +696,24 @@ export default function App() {
   // 收到页面自动扫描捕获的真实登录态、账号个人头像、设定名称与官方额度状态时实时更新
   const handleQuotaDetected = useCallback((accountId: string, info: QuotaDetectedInfo) => {
     const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const BAD_NAV_NAMES = /^(作品|我的作品|笔记|我的笔记|精选|推荐|关注|粉丝|朋友|直播|放映厅|消息|通知|投稿|充钻石|客户端|壁纸|首页|发现|全部|退出登录)$/;
     setState((prev) => ({
       ...prev,
       accounts: prev.accounts.map((a) => {
         if (a.id !== accountId) return a;
-        let nextName = a.name;
-        if (info.profileName) {
+        const isBadName = BAD_NAV_NAMES.test((a.name || '').trim());
+        let nextName = isBadName ? `${a.platform}-账号` : a.name;
+        if (info.loggedIn && info.profileName) {
           const clean = info.profileName.trim();
-          if (clean) {
+          if (clean && !BAD_NAV_NAMES.test(clean)) {
             nextName = a.isMaster ? (clean.includes('主控') ? clean : `${clean} (主控)`) : clean;
           }
         }
+        const nextAvatar = info.loggedIn ? (info.avatarUrl || a.avatarUrl) : undefined;
         return {
           ...a,
           name: nextName,
-          avatarUrl: info.avatarUrl || a.avatarUrl,
+          avatarUrl: nextAvatar,
           quotaPercent: info.percent !== undefined ? info.percent : a.quotaPercent,
           quotaRemaining: info.remaining || (info.loggedIn ? (a.quotaRemaining && a.quotaRemaining !== '未登录' ? a.quotaRemaining : '已登录') : '未登录'),
           quotaResetAt: info.resetAt || a.quotaResetAt,
@@ -1546,6 +1550,7 @@ export default function App() {
           onOpenDataFolder={() => window.aihub?.openPath(userDataDir)}
         />
 
+        {!sidebarCollapsed && (
         <AccountSidebar
           selectedPlatform={selectedPlatform}
           pinnedPlatforms={state.pinnedPlatforms || []}
@@ -1576,6 +1581,7 @@ export default function App() {
           onTestAllAccounts={testAllAccounts}
           onSyncQuota={syncAllOpenQuotas}
         />
+        )}
 
         <main className="center-stage">
           <div style={{ display: activeTab === 'workspace' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
@@ -1586,6 +1592,8 @@ export default function App() {
               layoutMode={state.layoutMode}
               globalZoom={state.globalZoom ?? 1.0}
               showDispatchPanel={showDispatchPanel}
+              sidebarCollapsed={sidebarCollapsed}
+              onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
               testingAll={testingAll}
               webviewPreloadUrl={webviewPreloadUrl}
               dockedChromeIds={dockedChromeIds}
@@ -2014,7 +2022,19 @@ export default function App() {
         accounts={state.accounts}
         initialAccountId={cookieTargetId}
         onClose={() => setCookieOpen(false)}
-        onAfterImport={(acc) => {
+        onAfterImport={async (acc) => {
+          if (acc.category === 'ai' && (dockedChromeIds.includes(acc.id) || acc.platform === 'Gemini' || acc.preferDockedChrome)) {
+            await window.aihub?.closeDockedChrome?.({ accountId: acc.id });
+            setDockedChromeIds((prev) => prev.filter((id) => id !== acc.id));
+            setState((prev) => ({
+              ...prev,
+              accounts: prev.accounts.map((a) => (a.id === acc.id ? { ...a, preferDockedChrome: false } : a))
+            }));
+            openAccountInWorkspace(acc.id);
+            setTimeout(() => webviewHandlesRef.current.get(acc.id)?.reload(), 320);
+            notify(`已为「${acc.name}」自动关闭融合窗并切回内嵌模式，现在可直接全自动参与群聊`);
+            return;
+          }
           const handle = webviewHandlesRef.current.get(acc.id);
           if (handle) {
             handle.reload();

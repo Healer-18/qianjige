@@ -313,8 +313,23 @@ app.on('web-contents-created', (_event, contents) => {
       /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|stripe\.com|link\.com|link\.co|paypal\.com|checkout\.|connect\.|connector|authorize|consent|billing|wallet|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
     const AI_OPENER_RE = /muse\.ai|claude\.ai|chatgpt\.com|openai\.com|grok\.com|x\.ai|deepseek\.com|kimi\.|doubao\.com|tongyi\.aliyun\.com/i;
 
+    const SAFE_WEB_PROTO_RE = /^(https?:|about:|blob:|data:|javascript:)/i;
+    const blockUnknownProtocol = (event, url) => {
+      const u = String(url || '').trim();
+      if (u && !SAFE_WEB_PROTO_RE.test(u)) {
+        event.preventDefault();
+      }
+    };
+    // 彻底拦截抖音/小红书/B站等网页触发的私有协议探测（如 bitbrowser://、douyin://、snssdk://、adspower://），杜绝弹出系统「需要使用新应用以打开此链接」烦人弹窗！
+    contents.on('will-navigate', (event, url) => blockUnknownProtocol(event, url));
+    contents.on('will-redirect', (event, url) => blockUnknownProtocol(event, url));
+    contents.on('will-frame-navigate', (event) => blockUnknownProtocol(event, event?.url));
+
     contents.setWindowOpenHandler(({ url, features, disposition }) => {
       const targetUrl = (url || '').trim();
+      if (targetUrl && !SAFE_WEB_PROTO_RE.test(targetUrl)) {
+        return { action: 'deny' };
+      }
       // 提前拦截任何平台发起的 Google 账号 OAuth 弹窗：直接一步切换该账号到正版 Chrome 无边框融合，杜绝用户在注定被拒的内嵌窗里白填一次邮箱！
       if (/accounts\.google\.com/i.test(targetUrl)) {
         if (mainWindow && !mainWindow.isDestroyed()) {
