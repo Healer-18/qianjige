@@ -19,7 +19,6 @@ import {
 import { AccountItem, ChatGroupItem, GroupChatMessage } from '../types';
 import { PLATFORM_PRESETS } from '../data/presets';
 import { PlatformIcon } from './PlatformIcon';
-import { BeanAvatar } from './BeanAvatar';
 
 export interface SmartGroupMatch {
   name: string;
@@ -628,13 +627,37 @@ export const GroupChatHubView: React.FC<Props> = ({
                       onClick={() => setMentionId(isMentioned ? null : id)}
                       title="点击 @单独向这位模型发言"
                     >
-                      <BeanAvatar
-                        variant={acc.avatarVariant ?? idx}
-                        size={18}
-                        online={isOpen}
-                        platform={acc.platform}
-                        isMaster={acc.isMaster}
-                      />
+                      <span style={{ position: 'relative', display: 'inline-flex' }}>
+                        {acc.avatarUrl ? (
+                          <img
+                            src={acc.avatarUrl}
+                            alt={acc.name}
+                            style={{ width: 17, height: 17, borderRadius: '50%', objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <PlatformIcon
+                            platform={acc.platform}
+                            size={17}
+                            iconUrl={acc.iconUrl}
+                            fallbackBadge={acc.badge}
+                            fallbackColor={acc.color}
+                          />
+                        )}
+                        {isOpen && (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              right: -2,
+                              bottom: -2,
+                              width: 6,
+                              height: 6,
+                              borderRadius: '50%',
+                              background: 'var(--success)',
+                              border: '1px solid var(--bg-card)'
+                            }}
+                          />
+                        )}
+                      </span>
                       <span>@{acc.name}</span>
                     </button>
                     <button

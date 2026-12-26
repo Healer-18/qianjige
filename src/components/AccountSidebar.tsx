@@ -12,7 +12,7 @@ import {
   Wifi
 } from 'lucide-react';
 import { AccountItem } from '../types';
-import { BeanAvatar } from './BeanAvatar';
+import { PlatformIcon } from './PlatformIcon';
 
 interface Props {
   selectedPlatform: string;
@@ -54,6 +54,7 @@ export const AccountSidebar: React.FC<Props> = ({
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'idle'>('all');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({});
 
   const platformAccounts = useMemo(() => {
     if (selectedPlatform === 'ALL') return accounts;
@@ -191,15 +192,78 @@ export const AccountSidebar: React.FC<Props> = ({
               onMouseEnter={() => setHoveredId(acc.id)}
               onMouseLeave={() => setHoveredId(null)}
             >
-              {/* 左侧萌系小豆人 + 延迟胶囊 */}
+              {/* 左侧头像：登录抓到账户真实头像后优先显示（右下角带平台小标），未抓到则显示官方品牌 Logo */}
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-                <BeanAvatar
-                  variant={acc.avatarVariant ?? index}
-                  size={34}
-                  online={isOpen}
-                  platform={acc.platform}
-                  isMaster={acc.isMaster}
-                />
+                <div
+                  style={{
+                    position: 'relative',
+                    width: 34,
+                    height: 34,
+                    borderRadius: acc.avatarUrl ? '50%' : 11,
+                    border: `2px solid ${isOpen ? 'var(--success)' : 'var(--border)'}`,
+                    background: 'var(--bg-card)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
+                  {acc.avatarUrl && !brokenAvatars[acc.id] ? (
+                    <>
+                      <img
+                        src={acc.avatarUrl}
+                        alt={acc.name}
+                        onError={() => setBrokenAvatars((prev) => ({ ...prev, [acc.id]: true }))}
+                        style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover', display: 'block' }}
+                      />
+                      <span
+                        style={{
+                          position: 'absolute',
+                          right: -4,
+                          bottom: -3,
+                          width: 15,
+                          height: 15,
+                          borderRadius: '50%',
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden'
+                        }}
+                      >
+                        <PlatformIcon
+                          platform={acc.platform}
+                          size={12}
+                          iconUrl={acc.iconUrl}
+                          fallbackBadge={acc.badge}
+                          fallbackColor={acc.color}
+                        />
+                      </span>
+                    </>
+                  ) : (
+                    <PlatformIcon
+                      platform={acc.platform}
+                      size={28}
+                      iconUrl={acc.iconUrl}
+                      fallbackBadge={acc.badge}
+                      fallbackColor={acc.color}
+                    />
+                  )}
+                  {isOpen && (
+                    <span
+                      style={{
+                        position: 'absolute',
+                        right: -3,
+                        top: -3,
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: 'var(--success)',
+                        border: '1.5px solid var(--bg-card)'
+                      }}
+                    />
+                  )}
+                </div>
                 {acc.latency ? (
                   <span className={`latency-tag ${getLatencyClass(acc.latency)}`}>{acc.latency}ms</span>
                 ) : (

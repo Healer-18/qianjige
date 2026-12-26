@@ -610,7 +610,7 @@ export default function App() {
     notify(`防撞车按行拆单完成：共派发 ${pairCount} 条独立指令`);
   };
 
-  // 收到主世界接口嗅探或页面自动扫描捕获的真实登录/额度状态时实时更新
+  // 收到页面自动扫描捕获的真实登录态、账号个人头像与官方额度状态时实时更新
   const handleQuotaDetected = useCallback((accountId: string, info: QuotaDetectedInfo) => {
     const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
     setState((prev) => ({
@@ -619,8 +619,9 @@ export default function App() {
         if (a.id !== accountId) return a;
         return {
           ...a,
+          avatarUrl: info.avatarUrl || a.avatarUrl,
           quotaPercent: info.percent !== undefined ? info.percent : a.quotaPercent,
-          quotaRemaining: info.remaining || (info.loggedIn ? a.quotaRemaining && a.quotaRemaining !== '未登录' ? a.quotaRemaining : '已登录' : '未登录'),
+          quotaRemaining: info.remaining || (info.loggedIn ? (a.quotaRemaining && a.quotaRemaining !== '未登录' ? a.quotaRemaining : '已登录') : '未登录'),
           quotaResetAt: info.resetAt || a.quotaResetAt,
           quotaSyncedAt: nowStr
         };
@@ -827,6 +828,7 @@ export default function App() {
           if (info.remaining) parts.push(`剩余 ${info.remaining}`);
           sampleSummary = `${existing?.name || '账号'}（${parts.join(' · ')}）`;
           updates.set(id, {
+            avatarUrl: info.avatarUrl || existing?.avatarUrl,
             quotaPercent: info.percent,
             quotaRemaining: info.remaining || '已登录',
             quotaResetAt: info.resetAt,
@@ -835,6 +837,7 @@ export default function App() {
         } else {
           // 未打开官方「使用情况」面板时，保留上次精准同步过的真实数值，绝不误覆盖
           updates.set(id, {
+            avatarUrl: info.avatarUrl || existing?.avatarUrl,
             quotaRemaining:
               existing?.quotaRemaining && existing.quotaRemaining !== '未登录'
                 ? existing.quotaRemaining

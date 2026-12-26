@@ -28,6 +28,7 @@ export interface AccountItem {
   badge: string;
   color: string;
   iconUrl?: string;
+  avatarUrl?: string;
   isMaster?: boolean;
   partition: string;
   status: 'online' | 'idle' | 'error';

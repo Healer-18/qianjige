@@ -23,7 +23,8 @@ import {
 } from 'lucide-react';
 import { AccountItem, LayoutMode } from '../types';
 import { PLATFORM_PRESETS } from '../data/presets';
-import { BeanAvatar } from './BeanAvatar';
+import { PlatformIcon } from './PlatformIcon';
+import { QianJiLogo } from './QianJiLogo';
 
 export interface QuotaDetectedInfo {
   loggedIn: boolean;
@@ -32,6 +33,7 @@ export interface QuotaDetectedInfo {
   remaining?: string;
   resetAt?: string;
   email?: string;
+  avatarUrl?: string;
 }
 
 export interface WebviewHandle {
@@ -258,7 +260,76 @@ const READ_QUOTA_SCRIPT = `(() => {
     if (detailParts.length > 0) resetAt = detailParts.join(' · ');
   }
 
-  return { loggedIn, hasUsagePanel, percent, remaining, resetAt };
+  // 自动抓取当前已登录账号设置的真实个人头像（严格过滤尺寸与比例，绝不误抓聊天气泡大图或图标）
+  let avatarUrl = undefined;
+  if (loggedIn) {
+    try {
+      const selectors = [
+        'img[alt*="avatar" i]',
+        'img[alt*="profile" i]',
+        'img[alt*="头像"]',
+        'img[alt*="user" i]',
+        'img[alt*="Muse" i]',
+        'img[class*="avatar" i]',
+        'img[data-testid*="avatar" i]',
+        '[aria-label*="Account" i] img',
+        '[aria-label*="账户" i] img',
+        '[aria-label*="个人" i] img',
+        'header img',
+        'aside img'
+      ];
+      let picked = null;
+      const seen = new Set();
+      const vw = window.innerWidth || 1200;
+      const vh = window.innerHeight || 800;
+
+      for (const sel of selectors) {
+        const list = Array.from(document.querySelectorAll(sel));
+        for (const img of list) {
+          if (seen.has(img)) continue;
+          seen.add(img);
+          const src = img.currentSrc || img.src || '';
+          if (!src || src.startsWith('data:image/svg')) continue;
+          if (!img.complete || img.naturalWidth < 24 || img.naturalHeight < 24) continue;
+          const rect = img.getBoundingClientRect();
+          if (rect.width < 22 || rect.height < 22 || rect.width > 180 || rect.height > 180) continue;
+          const ratio = rect.width / rect.height;
+          if (ratio < 0.72 || ratio > 1.38) continue;
+          // 排除正中偏下聊天消息流中的插图（头像通常在顶部、左侧栏或右侧栏，或是圆形 rounded-full）
+          const cs = getComputedStyle(img);
+          const br = parseFloat(cs.borderRadius) || 0;
+          const isRound = br >= rect.width * 0.35 || cs.borderRadius.includes('%');
+          const inChrome = rect.top < 140 || rect.left < 180 || rect.right > vw - 280 || rect.bottom > vh - 120;
+          if (!isRound && !inChrome) continue;
+          picked = img;
+          break;
+        }
+        if (picked) break;
+      }
+
+      if (picked) {
+        try {
+          const c = document.createElement('canvas');
+          c.width = 72;
+          c.height = 72;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(picked, 0, 0, 72, 72);
+            const dataUrl = c.toDataURL('image/png');
+            if (dataUrl && dataUrl.length > 200 && dataUrl.length < 120000) {
+              avatarUrl = dataUrl;
+            }
+          }
+        } catch {
+          // 跨域图片无法 canvas 导出时，直接使用原始安全 https 链接
+          const rawSrc = picked.currentSrc || picked.src || '';
+          if (/^https?:\/\//i.test(rawSrc)) avatarUrl = rawSrc;
+        }
+      }
+    } catch {}
+  }
+
+  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl };
 })();`;
 
 interface SingleWindowProps {
@@ -352,9 +423,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
     const emitQuotaIfChanged = (info: QuotaDetectedInfo | null | undefined) => {
       if (!info) return;
-      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}`;
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 64) : ''}`;
       if (sig === lastQuotaSig) return;
-      if (info.hasUsagePanel || info.loggedIn) {
+      if (info.hasUsagePanel || info.loggedIn || info.avatarUrl) {
         lastQuotaSig = sig;
         onQuotaDetected?.(info);
       }
@@ -436,14 +507,12 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         const current = wv.getURL?.();
         if (current) setUrlInput(current);
       } catch {}
-      // 页面加载或登录跳转后，自动同步真实登录态与官方使用情况弹窗
-      if (account.category === 'ai') {
-        setTimeout(() => {
-          wv.executeJavaScript(READ_QUOTA_SCRIPT)
-            .then((info: QuotaDetectedInfo) => emitQuotaIfChanged(info))
-            .catch(() => {});
-        }, 1000);
-      }
+      // 页面加载或登录跳转后，自动同步真实登录态、账户设置的个人头像与官方使用情况弹窗
+      setTimeout(() => {
+        wv.executeJavaScript(READ_QUOTA_SCRIPT)
+          .then((info: QuotaDetectedInfo) => emitQuotaIfChanged(info))
+          .catch(() => {});
+      }, 1300);
       if (autoChineseRef.current) {
         clearTimeout(autoTimer);
         autoTimer = setTimeout(() => {
@@ -560,13 +629,21 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         onMouseDown={startDrag}
         style={isFloating ? { cursor: 'grab' } : undefined}
       >
-        <BeanAvatar
-          variant={account.avatarVariant ?? index}
-          size={22}
-          online
-          platform={account.platform}
-          isMaster={account.isMaster}
-        />
+        {account.avatarUrl ? (
+          <img
+            src={account.avatarUrl}
+            alt={account.name}
+            style={{ width: 20, height: 20, borderRadius: '50%', objectFit: 'cover', flexShrink: 0, border: '1px solid var(--border)' }}
+          />
+        ) : (
+          <PlatformIcon
+            platform={account.platform}
+            size={20}
+            iconUrl={account.iconUrl}
+            fallbackBadge={account.badge}
+            fallbackColor={account.color}
+          />
+        )}
         <span
           style={{
             fontWeight: 700,
@@ -1170,9 +1247,9 @@ export const WorkspaceArea: React.FC<Props> = ({
             paddingBottom: 60
           }}
         >
-          <BeanAvatar variant={0} size={62} online />
+          <QianJiLogo size={64} />
           <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--text-primary)' }}>
-            所有账号目前都在咖啡区休眠中
+            所有成员目前都在工位摸鱼休眠中
           </div>
           <div style={{ fontSize: 12.5, maxWidth: 420, textAlign: 'center', lineHeight: 1.65 }}>
             先在最左侧点选平台（Muse / ChatGPT / DeepSeek / 自媒体矩阵等），再点对应账号即可秒开独立隔离窗口。
