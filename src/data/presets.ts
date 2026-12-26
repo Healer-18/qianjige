@@ -203,8 +203,11 @@ export const USER_AGENT_POOL = [
 ];
 
 export const THEME_OPTIONS: { id: ThemeId; name: string; desc: string; swatch: string }[] = [
-  { id: 'system', name: '跟随系统（推荐）', desc: '自动同步 Windows 深色 / 浅色外观', swatch: 'linear-gradient(135deg, #f4f1ea 50%, #14161b 50%)' },
-  { id: 'ivory-light', name: '暖玉浅色', desc: '原帖同款温润暖白 + 绯红高端质感', swatch: '#f4f1ea' },
+  { id: 'system', name: '跟随系统（推荐）', desc: '自动同步系统深色 / 浅色外观', swatch: 'linear-gradient(135deg, #f4f1ea 50%, #14161b 50%)' },
+  { id: 'ivory-light', name: '暖玉浅色', desc: '温润暖白 + 绯红高端质感', swatch: '#f4f1ea' },
+  { id: 'nordic-mist', name: '雾霭蓝灰（高定）', desc: '北欧极简冷灰白 + 靛蓝点睛，清爽高级', swatch: 'linear-gradient(135deg, #eef2f7 55%, #1d4ed8 100%)' },
+  { id: 'celadon-tea', name: '青瓷茶韵（高定）', desc: '宋瓷淡青玉 + 松石墨青，温润护眼格调高', swatch: 'linear-gradient(135deg, #ebf3ef 55%, #0f766e 100%)' },
+  { id: 'midnight-slate', name: '星夜暮蓝（高定）', desc: '深空石板蓝 + 冰川微光，通透静谧不刺眼', swatch: 'linear-gradient(135deg, #101726 55%, #38bdf8 100%)' },
   { id: 'obsidian-dark', name: '曜石深色', desc: '极简黑灰磨砂质感，夜间专注工作', swatch: '#12141a' },
   { id: 'liquid-glass', name: '液态玻璃', desc: '冰蓝通透玻璃光影层次', swatch: '#142a44' },
   { id: 'eye-green', name: '护眼墨绿', desc: '低蓝光长时间创作护眼主题', swatch: '#10211c' }

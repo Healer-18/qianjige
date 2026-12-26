@@ -1,4 +1,12 @@
-export type ThemeId = 'system' | 'ivory-light' | 'obsidian-dark' | 'liquid-glass' | 'eye-green';
+export type ThemeId =
+  | 'system'
+  | 'ivory-light'
+  | 'nordic-mist'
+  | 'celadon-tea'
+  | 'obsidian-dark'
+  | 'midnight-slate'
+  | 'liquid-glass'
+  | 'eye-green';
 
 export type ResolvedColorMode = 'light' | 'dark';
 
@@ -179,6 +187,8 @@ export interface PersistedAppState {
   batchTasks: BatchTaskItem[];
   approvals: ApprovalItem[];
   extraSkillDirs: string[];
+  pinnedPlatforms?: string[];
+  ignoredUpdateVersion?: string;
   canvasNodes: CanvasNode[];
   canvasEdges: CanvasEdge[];
   notes: NoteItem[];
@@ -314,6 +324,20 @@ export interface AihubBridge {
     webContentsId?: number;
     rect?: { x: number; y: number; width: number; height: number };
   }) => Promise<{ ok: boolean; dataUrl?: string }>;
+  checkUpdate: () => Promise<{
+    ok: boolean;
+    currentVersion: string;
+    latestVersion: string;
+    hasUpdate: boolean;
+    title?: string;
+    notes?: string;
+    publishedAt?: string;
+    releaseUrl: string;
+    downloadUrl: string;
+    platform?: string;
+    arch?: string;
+    offlineOrPrivate?: boolean;
+  }>;
 }
 
 declare global {

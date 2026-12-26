@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "title": "千机阁 v1.0.0 · 跨平台首发版",
+  "publishedAt": "2026-12-26",
+  "notes": "- 真·多号独立隔离沙箱与单屏保活瞬切工作台\n- 单窗口快捷配网 + 内置 sing-box 多国端口分流\n- 自动抓取账户真实头像与原设定名称 + Muse 真实额度同步\n- AI 专属群聊中心 + 赛博办公指挥中枢（摸鱼/刷抖音状态剧场）\n- 内置 8 款高格调主题配色与自动更新检测弹窗",
+  "releaseUrl": "https://github.com/Healer-18/qianjige/releases/latest",
+  "downloads": {
+    "win": "https://github.com/Healer-18/qianjige/releases/latest",
+    "macArm64": "https://github.com/Healer-18/qianjige/releases/latest",
+    "macX64": "https://github.com/Healer-18/qianjige/releases/latest"
+  }
+}

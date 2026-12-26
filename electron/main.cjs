@@ -1319,6 +1319,113 @@ $s.Save();
 
     return { ok: false };
   });
+
+  // 自动检测新版本（对比 GitHub Releases / version.json，发现新版本后前端自动拉起更新弹窗）
+  ipcMain.handle('app:checkUpdate', async () => {
+    const currentVersion = String(require(path.join(PROJECT_ROOT, 'package.json')).version || '1.0.0').replace(/^v/i, '');
+    const compareSemver = (a, b) => {
+      const pa = String(a || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      const pb = String(b || '0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < 3; i++) {
+        if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+      }
+      return 0;
+    };
+
+    const pickAssetUrl = (assets = []) => {
+      if (!Array.isArray(assets) || assets.length === 0) return '';
+      const isMac = process.platform === 'darwin';
+      const isArm = process.arch === 'arm64';
+      const matchers = isMac
+        ? isArm
+          ? [/arm64.*\.dmg$/i, /apple.*silicon.*\.dmg$/i, /arm64.*\.zip$/i, /mac.*\.dmg$/i, /mac.*\.zip$/i]
+          : [/x64.*\.dmg$/i, /intel.*\.dmg$/i, /x64.*\.zip$/i, /mac.*\.dmg$/i, /mac.*\.zip$/i]
+        : [/setup.*\.exe$/i, /win.*\.exe$/i, /windows.*\.zip$/i, /win.*\.zip$/i];
+      for (const re of matchers) {
+        const hit = assets.find((a) => re.test(a.name || ''));
+        if (hit?.browser_download_url) return hit.browser_download_url;
+      }
+      return '';
+    };
+
+    try {
+      const res = await fetchViaSession(
+        session.defaultSession,
+        'https://api.github.com/repos/Healer-18/qianjige/releases/latest',
+        7000
+      );
+      if (res.statusCode === 200) {
+        const rel = JSON.parse(res.body);
+        const latestVersion = String(rel.tag_name || rel.name || '').replace(/^v/i, '').trim();
+        if (latestVersion) {
+          const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+          const releaseUrl = rel.html_url || 'https://github.com/Healer-18/qianjige/releases';
+          const downloadUrl = pickAssetUrl(rel.assets) || releaseUrl;
+          return {
+            ok: true,
+            currentVersion,
+            latestVersion,
+            hasUpdate,
+            title: rel.name || `千机阁 v${latestVersion}`,
+            notes: rel.body || '本次更新包含多项性能优化与功能升级。',
+            publishedAt: (rel.published_at || '').slice(0, 10),
+            releaseUrl,
+            downloadUrl,
+            platform: process.platform,
+            arch: process.arch
+          };
+        }
+      }
+    } catch {}
+
+    try {
+      const res = await fetchViaSession(
+        session.defaultSession,
+        'https://raw.githubusercontent.com/Healer-18/qianjige/main/version.json',
+        6500
+      );
+      if (res.statusCode === 200) {
+        const info = JSON.parse(res.body);
+        const latestVersion = String(info.version || '').replace(/^v/i, '').trim();
+        if (latestVersion) {
+          const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+          const dls = info.downloads || {};
+          const dl =
+            process.platform === 'darwin'
+              ? process.arch === 'arm64'
+                ? dls.macArm64 || dls.mac || info.releaseUrl
+                : dls.macX64 || dls.mac || info.releaseUrl
+              : dls.win || info.releaseUrl;
+          return {
+            ok: true,
+            currentVersion,
+            latestVersion,
+            hasUpdate,
+            title: info.title || `千机阁 v${latestVersion}`,
+            notes: info.notes || '本次更新包含多项性能优化与功能升级。',
+            publishedAt: info.publishedAt || '',
+            releaseUrl: info.releaseUrl || 'https://github.com/Healer-18/qianjige/releases',
+            downloadUrl: dl || 'https://github.com/Healer-18/qianjige/releases',
+            platform: process.platform,
+            arch: process.arch
+          };
+        }
+      }
+    } catch {}
+
+    return {
+      ok: true,
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      releaseUrl: 'https://github.com/Healer-18/qianjige/releases',
+      downloadUrl: 'https://github.com/Healer-18/qianjige/releases',
+      platform: process.platform,
+      arch: process.arch,
+      offlineOrPrivate: true
+    };
+  });
 }
 
 app.whenReady().then(() => {

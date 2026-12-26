@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, CheckCircle2, Copy, FolderOpen, Monitor, Play, Server, Sparkles, Square, Users, Wifi, X } from 'lucide-react';
+import { Bot, CheckCircle2, Copy, Download, ExternalLink, FolderOpen, Monitor, Play, RefreshCw, Server, Sparkles, Square, Users, Wifi, X } from 'lucide-react';
 import { AccountItem, DetectedApp, McpStatus } from '../types';
+import { QianJiLogo } from './QianJiLogo';
 
 /* ============ 1. AI 管家智能诊断抽屉 ============ */
 export const AiButlerModal: React.FC<{
@@ -351,6 +352,7 @@ export const ToolboxModal: React.FC<{
   onImportBackup: () => void;
   onCreateDesktopShortcut?: () => void;
   onSleepOthers?: () => void;
+  onCheckUpdate?: () => void;
   onNotify: (msg: string) => void;
 }> = ({
   open,
@@ -363,6 +365,7 @@ export const ToolboxModal: React.FC<{
   onImportBackup,
   onCreateDesktopShortcut,
   onSleepOthers,
+  onCheckUpdate,
   onNotify
 }) => {
   const [jsonInput, setJsonInput] = useState('');
@@ -426,6 +429,11 @@ export const ToolboxModal: React.FC<{
                   <CheckCircle2 size={13} color="var(--success)" /> 一键省内存（休眠闲窗）
                 </button>
               )}
+              {onCheckUpdate && (
+                <button className="btn" onClick={() => { onClose(); onCheckUpdate(); }}>
+                  <RefreshCw size={13} color="var(--accent)" /> 检查软件更新
+                </button>
+              )}
             </div>
           </div>
 
@@ -483,6 +491,166 @@ export const ToolboxModal: React.FC<{
             />
             {jsonMsg && <div style={{ fontSize: 11.5, color: jsonMsg.includes('错误') ? 'var(--danger)' : 'var(--success)' }}>{jsonMsg}</div>}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ============ 5. 自动检测与推送软件更新弹窗 ============ */
+export interface UpdateModalData {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  title?: string;
+  notes?: string;
+  publishedAt?: string;
+  releaseUrl: string;
+  downloadUrl: string;
+  platform?: string;
+  arch?: string;
+  offlineOrPrivate?: boolean;
+}
+
+export const UpdateModal: React.FC<{
+  data: UpdateModalData | null;
+  checking?: boolean;
+  onClose: () => void;
+  onIgnoreVersion: (ver: string) => void;
+  onRecheck: () => void;
+}> = ({ data, checking, onClose, onIgnoreVersion, onRecheck }) => {
+  if (!data) return null;
+
+  const platformLabel =
+    data.platform === 'darwin'
+      ? data.arch === 'arm64'
+        ? 'macOS (Apple Silicon M 芯片)'
+        : 'macOS (Intel 芯片)'
+      : 'Windows 64位';
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" style={{ width: 540, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <QianJiLogo size={22} />
+            {data.hasUpdate ? '千机阁 · 发现新版本可升级' : '千机阁 · 软件版本检测'}
+          </span>
+          <button className="mini-icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 13 }}>
+          {/* 顶部版本对比横幅 */}
+          <div
+            style={{
+              padding: '14px 16px',
+              borderRadius: 12,
+              background: data.hasUpdate
+                ? 'linear-gradient(135deg, #161b2a 0%, #1c2f2c 100%)'
+                : 'var(--bg-panel-2)',
+              border: data.hasUpdate ? '1px solid rgba(52, 211, 153, 0.42)' : '1px solid var(--border)',
+              color: data.hasUpdate ? '#f8fafc' : 'var(--text-primary)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <QianJiLogo size={42} />
+              <div>
+                <div style={{ fontWeight: 900, fontSize: 15 }}>
+                  {data.hasUpdate ? data.title || `千机阁 v${data.latestVersion}` : `当前已是最新版本 v${data.currentVersion}`}
+                </div>
+                <div style={{ fontSize: 11.5, opacity: 0.8, marginTop: 3 }}>
+                  {data.hasUpdate
+                    ? `当前版本 v${data.currentVersion} → 最新版本 v${data.latestVersion}${data.publishedAt ? ` · 发布于 ${data.publishedAt}` : ''}`
+                    : `当前系统：${platformLabel}${data.offlineOrPrivate ? ' · 已配置自动更新检测通道' : ''}`}
+                </div>
+              </div>
+            </div>
+            <span
+              style={{
+                padding: '3px 9px',
+                borderRadius: 999,
+                fontSize: 11,
+                fontWeight: 800,
+                background: data.hasUpdate ? 'rgba(52, 211, 153, 0.2)' : 'var(--success-soft)',
+                color: data.hasUpdate ? '#6ee7b7' : 'var(--success)',
+                flexShrink: 0
+              }}
+            >
+              {data.hasUpdate ? '可升级' : '最新版'}
+            </span>
+          </div>
+
+          {data.hasUpdate ? (
+            <>
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 11,
+                  background: 'var(--bg-panel-2)',
+                  border: '1px solid var(--border)',
+                  maxHeight: 220,
+                  overflowY: 'auto',
+                  fontSize: 12.5,
+                  lineHeight: 1.7,
+                  whiteSpace: 'pre-wrap',
+                  color: 'var(--text-secondary)',
+                  userSelect: 'text'
+                }}
+              >
+                {data.notes || '本次更新带来多项功能升级与稳定性优化，建议立即升级体验。'}
+              </div>
+
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                已为你自动匹配 <strong>{platformLabel}</strong> 对应更新包，升级不会丢失你的登录态、账号配置与聊天记录。
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    onIgnoreVersion(data.latestVersion);
+                    onClose();
+                  }}
+                >
+                  忽略此版本
+                </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="btn"
+                    onClick={() => window.aihub?.openExternal(data.releaseUrl)}
+                  >
+                    <ExternalLink size={13} /> 查看发布页
+                  </button>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => window.aihub?.openExternal(data.downloadUrl || data.releaseUrl)}
+                  >
+                    <Download size={14} /> 立即下载新版 v{data.latestVersion}
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <button className="btn btn-sm" onClick={() => window.aihub?.openExternal(data.releaseUrl)}>
+                <ExternalLink size={12} /> 打开千机阁发布页
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn" disabled={checking} onClick={onRecheck}>
+                  <RefreshCw size={13} /> {checking ? '正在检查...' : '重新检测'}
+                </button>
+                <button className="btn btn-primary" onClick={onClose}>
+                  知道了
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

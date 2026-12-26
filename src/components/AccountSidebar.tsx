@@ -4,6 +4,7 @@ import {
   Cookie,
   Globe,
   Pencil,
+  Pin,
   Plus,
   Radar,
   Search,
@@ -16,6 +17,7 @@ import { PlatformIcon } from './PlatformIcon';
 
 interface Props {
   selectedPlatform: string;
+  pinnedPlatforms?: string[];
   accounts: AccountItem[];
   openAccountIds: string[];
   focusedAccountId: string | null;
@@ -26,6 +28,7 @@ interface Props {
   onCloneAccount: (acc: AccountItem) => void;
   onEditAccount?: (acc: AccountItem) => void;
   onConfigureProxy?: (acc: AccountItem) => void;
+  onPinPlatformToRail?: (platformName: string) => void;
   onDeleteAccount: (id: string) => void;
   onOpenCookieFor: (id: string) => void;
   onTestSingleAccount: (id: string) => void;
@@ -35,6 +38,7 @@ interface Props {
 
 export const AccountSidebar: React.FC<Props> = ({
   selectedPlatform,
+  pinnedPlatforms = [],
   accounts,
   openAccountIds,
   focusedAccountId,
@@ -45,6 +49,7 @@ export const AccountSidebar: React.FC<Props> = ({
   onCloneAccount,
   onEditAccount,
   onConfigureProxy,
+  onPinPlatformToRail,
   onDeleteAccount,
   onOpenCookieFor,
   onTestSingleAccount,
@@ -58,9 +63,20 @@ export const AccountSidebar: React.FC<Props> = ({
 
   const platformAccounts = useMemo(() => {
     if (selectedPlatform === 'ALL') return accounts;
-    if (selectedPlatform === 'SOCIAL_MATRIX') return accounts.filter((a) => a.category === 'social');
+    if (selectedPlatform === 'SOCIAL_MATRIX') {
+      const counts = new Map<string, number>();
+      for (const a of accounts) counts.set(a.platform, (counts.get(a.platform) || 0) + 1);
+      const pinnedSet = new Set(pinnedPlatforms);
+      return accounts.filter(
+        (a) =>
+          a.category === 'social' &&
+          a.platform !== '谷歌邮箱' &&
+          !pinnedSet.has(a.platform) &&
+          (counts.get(a.platform) || 0) < 2
+      );
+    }
     return accounts.filter((a) => a.platform === selectedPlatform);
-  }, [accounts, selectedPlatform]);
+  }, [accounts, selectedPlatform, pinnedPlatforms]);
 
   const filtered = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -334,6 +350,16 @@ export const AccountSidebar: React.FC<Props> = ({
                         title="单独为此窗口设置独立代理网络"
                       >
                         <Globe size={11} /> 配网
+                      </button>
+                    )}
+                    {onPinPlatformToRail && (selectedPlatform === 'SOCIAL_MATRIX' || selectedPlatform === 'ALL') && acc.category === 'social' && (
+                      <button
+                        className="btn btn-sm"
+                        style={{ padding: '2px 6px', fontSize: 10.5, color: 'var(--accent)' }}
+                        onClick={() => onPinPlatformToRail(acc.platform)}
+                        title={`将「${acc.platform}」单独拉出固定到最左侧菜单栏`}
+                      >
+                        <Pin size={11} /> 拉到左栏
                       </button>
                     )}
                     <button

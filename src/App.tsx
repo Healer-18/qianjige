@@ -39,7 +39,7 @@ import { AnalyticsView } from './components/AnalyticsView';
 import { NotebookManual } from './components/NotebookManual';
 import { CookieModal } from './components/CookieModal';
 import { AccountProxyModal, EditAccountModal, GroupChatModal, NewAccountModal, TranslateModal } from './components/ToolsModals';
-import { AiButlerModal, DesktopAiModal, TeamSkillsModal, ToolboxModal } from './components/ExtraModals';
+import { AiButlerModal, DesktopAiModal, TeamSkillsModal, ToolboxModal, UpdateModal, UpdateModalData } from './components/ExtraModals';
 import { CommandPalette } from './components/CommandPalette';
 import { BottomDock } from './components/BottomDock';
 
@@ -92,6 +92,8 @@ export default function App() {
   const [newAccountOpen, setNewAccountOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<AccountItem | null>(null);
   const [proxyTargetAccount, setProxyTargetAccount] = useState<AccountItem | null>(null);
+  const [updateModalData, setUpdateModalData] = useState<UpdateModalData | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [cookieTargetId, setCookieTargetId] = useState<string | null>(null);
   const skipNextSaveRef = useRef(false);
   const [cookieOpen, setCookieOpen] = useState(false);
@@ -135,7 +137,9 @@ export default function App() {
       : state.theme;
 
   const resolvedMode: ResolvedColorMode =
-    effectiveTheme === 'ivory-light' ? 'light' : 'dark';
+    effectiveTheme === 'ivory-light' || effectiveTheme === 'nordic-mist' || effectiveTheme === 'celadon-tea'
+      ? 'light'
+      : 'dark';
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', effectiveTheme);
@@ -406,6 +410,50 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [state, loaded]);
 
+  const checkAppUpdate = useCallback(
+    async (silent = false) => {
+      if (!window.aihub?.checkUpdate) return;
+      setCheckingUpdate(true);
+      try {
+        const res = await window.aihub.checkUpdate();
+        if (!res?.ok) return;
+        if (silent) {
+          if (res.hasUpdate && res.latestVersion !== state.ignoredUpdateVersion) {
+            setUpdateModalData(res);
+          }
+        } else {
+          setUpdateModalData(res);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [state.ignoredUpdateVersion]
+  );
+
+  // 软件启动后 4 秒自动静默检测新版本；一旦发现新版本自动拉起更新页面弹窗
+  const autoCheckedUpdateRef = useRef(false);
+  useEffect(() => {
+    if (!loaded || detachedTab || autoCheckedUpdateRef.current) return;
+    autoCheckedUpdateRef.current = true;
+    const t = setTimeout(() => {
+      checkAppUpdate(true);
+    }, 4200);
+    return () => clearTimeout(t);
+  }, [loaded, detachedTab, checkAppUpdate]);
+
+  const pinPlatformToRail = useCallback(
+    (platformName: string) => {
+      setState((prev) => ({
+        ...prev,
+        pinnedPlatforms: Array.from(new Set([...(prev.pinnedPlatforms || []), platformName]))
+      }));
+      setSelectedPlatform(platformName);
+      notify(`已将「${platformName}」独立拉出到最左侧菜单栏`);
+    },
+    [notify]
+  );
+
   const registerHandle = useCallback((accountId: string, handle: WebviewHandle | null) => {
     if (handle) webviewHandlesRef.current.set(accountId, handle);
     else webviewHandlesRef.current.delete(accountId);
@@ -413,11 +461,17 @@ export default function App() {
 
   const openAccountInWorkspace = useCallback((accountId: string) => {
     setState((prev) => {
+      const targetAcc = prev.accounts.find((a) => a.id === accountId);
       const exists = prev.openAccountIds.includes(accountId);
       const openAccountIds = exists ? prev.openAccountIds : [...prev.openAccountIds, accountId];
-      // 保持用户当前选定的单屏/多屏模式，绝不擅自自动拆成多窗口（除非用户主动点右上角切换多屏）
+      // 若从「自媒体矩阵」点击了某个平台（如抖音/小红书/B站/X），同步把它拉到左侧独立菜单栏方便单独管理
+      const nextPinned =
+        targetAcc && targetAcc.category === 'social'
+          ? Array.from(new Set([...(prev.pinnedPlatforms || []), targetAcc.platform]))
+          : prev.pinnedPlatforms;
       return {
         ...prev,
+        pinnedPlatforms: nextPinned,
         openAccountIds,
         accounts: prev.accounts.map((a) => (a.id === accountId ? { ...a, status: 'online' } : a))
       };
@@ -1167,10 +1221,15 @@ export default function App() {
         sentCount: 0
       });
     }
-    setState((prev) => ({ ...prev, accounts: [...prev.accounts, ...created] }));
-    setSelectedPlatform(category === 'social' ? 'SOCIAL_MATRIX' : platform);
-    if (created.length === 1) openAccountInWorkspace(created[0].id);
-    notify(`已创建 ${created.length} 个独立隔离账号`);
+    setState((prev) => ({
+      ...prev,
+      pinnedPlatforms: Array.from(new Set([...(prev.pinnedPlatforms || []), platform])),
+      accounts: [...prev.accounts, ...created]
+    }));
+    setSelectedPlatform(platform);
+    // 无论建 1 个还是批量建多个，立即打开并聚焦首个新窗口，避免「只加列表没弹窗口」
+    if (created.length > 0) openAccountInWorkspace(created[0].id);
+    notify(`已创建 ${created.length} 个独立隔离账号，并已将「${platform}」拉到左侧菜单栏`);
   };
 
   const quickAddInPlatform = (platformName: string) => {
@@ -1444,6 +1503,7 @@ export default function App() {
           accounts={state.accounts}
           openAccountIds={state.openAccountIds}
           selectedPlatform={selectedPlatform}
+          pinnedPlatforms={state.pinnedPlatforms || []}
           detectedApps={detectedApps}
           onSelectPlatform={setSelectedPlatform}
           onOpenNewAccount={() => setNewAccountOpen(true)}
@@ -1458,6 +1518,7 @@ export default function App() {
 
         <AccountSidebar
           selectedPlatform={selectedPlatform}
+          pinnedPlatforms={state.pinnedPlatforms || []}
           accounts={state.accounts}
           openAccountIds={state.openAccountIds}
           focusedAccountId={focusedAccountId}
@@ -1468,6 +1529,7 @@ export default function App() {
           onCloneAccount={cloneAccount}
           onEditAccount={(acc) => setEditingAccount(acc)}
           onConfigureProxy={(acc) => setProxyTargetAccount(acc)}
+          onPinPlatformToRail={pinPlatformToRail}
           onDeleteAccount={(id) => {
             setState((prev) => ({
               ...prev,
@@ -1925,7 +1987,19 @@ export default function App() {
         onImportBackup={handleImportBackup}
         onCreateDesktopShortcut={handleCreateDesktopShortcut}
         onSleepOthers={sleepOtherAccounts}
+        onCheckUpdate={() => checkAppUpdate(false)}
         onNotify={notify}
+      />
+
+      <UpdateModal
+        data={updateModalData}
+        checking={checkingUpdate}
+        onClose={() => setUpdateModalData(null)}
+        onIgnoreVersion={(ver) => {
+          setState((prev) => ({ ...prev, ignoredUpdateVersion: ver }));
+          notify(`已忽略 v${ver} 版本提醒，可在「工具箱 → 检查软件更新」随时查看`);
+        }}
+        onRecheck={() => checkAppUpdate(false)}
       />
 
       <CommandPalette

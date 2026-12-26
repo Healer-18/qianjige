@@ -17,7 +17,8 @@ interface PlatformGroup {
 interface Props {
   accounts: AccountItem[];
   openAccountIds: string[];
-  selectedPlatform: string; // 'ALL' | 'SOCIAL_MATRIX' | 具体 AI 平台名
+  selectedPlatform: string; // 'ALL' | 'SOCIAL_MATRIX' | 具体平台名
+  pinnedPlatforms?: string[];
   detectedApps: DetectedApp[];
   onSelectPlatform: (platform: string) => void;
   onOpenNewAccount: () => void;
@@ -26,13 +27,14 @@ interface Props {
   onOpenDataFolder: () => void;
 }
 
-// 原帖红框同款固定顺序 + 独立高频谷歌邮箱：Muse -> ChatGPT -> Grok -> Claude -> DeepSeek -> Gemini -> 豆包 -> Kimi -> 谷歌邮箱
-const AI_ORDER = ['Muse', 'ChatGPT', 'Grok', 'Claude', 'DeepSeek', 'Gemini', '豆包', 'Kimi', '通义千问', '谷歌邮箱'];
+// 左侧固定推荐顺序（所有 AI、自定义网站、高频或被拉出/多开的自媒体平台均独立展示）
+const AI_ORDER = ['Muse', 'ChatGPT', 'Grok', 'Claude', 'DeepSeek', 'Gemini', '豆包', 'Kimi', '通义千问', '谷歌邮箱', '抖音', '小红书', 'B站', 'X (推特)', 'YouTube', 'TikTok', '今日头条'];
 
 export const LeftLauncher: React.FC<Props> = ({
   accounts,
   openAccountIds,
   selectedPlatform,
+  pinnedPlatforms = [],
   detectedApps,
   onSelectPlatform,
   onOpenNewAccount,
@@ -40,13 +42,26 @@ export const LeftLauncher: React.FC<Props> = ({
   onOpenDesktopAi,
   onOpenDataFolder
 }) => {
+  const platformCountMap = new Map<string, number>();
+  for (const acc of accounts) {
+    platformCountMap.set(acc.platform, (platformCountMap.get(acc.platform) || 0) + 1);
+  }
+  const pinnedSet = new Set(pinnedPlatforms);
+
   const aiMap = new Map<string, PlatformGroup>();
   let socialCount = 0;
   let socialOnline = 0;
 
   for (const acc of accounts) {
     const isOnline = openAccountIds.includes(acc.id);
-    if (acc.category === 'social' && acc.platform !== '谷歌邮箱') {
+    // 自媒体平台：若已被用户拉出固定到左栏、当前正在查看该平台、或者该平台账号数 >= 2（多开），则独立显示在最左侧竖栏！
+    const shouldElevateSocial =
+      acc.platform === '谷歌邮箱' ||
+      pinnedSet.has(acc.platform) ||
+      selectedPlatform === acc.platform ||
+      (platformCountMap.get(acc.platform) || 0) >= 2;
+
+    if (acc.category === 'social' && !shouldElevateSocial) {
       socialCount += 1;
       if (isOnline) socialOnline += 1;
       continue;

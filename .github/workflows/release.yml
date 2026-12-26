@@ -1,0 +1,110 @@
+name: 构建并发布千机阁双端安装包 (Windows + macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布版本号标签（例如 v1.0.1，用于自动推送更新给所有用户）'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    name: 编译打包 macOS 原生双击即用版 (.dmg / .zip)
+    runs-on: macos-latest
+    steps:
+      - name: 拉取千机阁代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 安装项目依赖
+        run: npm install
+
+      - name: 下载 macOS 双架构 sing-box 代理内核 (arm64 + amd64)
+        run: |
+          mkdir -p bin
+          curl -L -o /tmp/sb-arm64.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-darwin-arm64.tar.gz"
+          tar -xzf /tmp/sb-arm64.tar.gz -C /tmp
+          cp /tmp/sing-box-1.14.11-darwin-arm64/sing-box bin/sing-box-darwin-arm64
+          chmod +x bin/sing-box-darwin-arm64
+
+          curl -L -o /tmp/sb-amd64.tar.gz "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/sing-box-1.14.11-darwin-amd64.tar.gz"
+          tar -xzf /tmp/sb-amd64.tar.gz -C /tmp
+          cp /tmp/sing-box-1.14.11-darwin-amd64/sing-box bin/sing-box-darwin-amd64
+          chmod +x bin/sing-box-darwin-amd64
+
+      - name: 编译前端并生成 macOS 原生 .dmg 与 .zip（Apple Silicon + Intel）
+        run: |
+          npm run build
+          npx electron-builder --mac dmg zip --arm64 --x64 --publish never
+
+      - name: 上传 macOS 安装包产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: qianjige-macos-dist
+          path: |
+            release/*.dmg
+            release/*.zip
+
+  build-win:
+    name: 编译打包 Windows 独立安装包 (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: 拉取千机阁代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 安装项目依赖
+        run: npm install
+
+      - name: 下载 Windows 64位 sing-box 代理内核
+        run: npm run setup:singbox
+
+      - name: 编译前端并生成 Windows 安装包与便携版
+        run: |
+          npm run build
+          npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: 上传 Windows 安装包产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: qianjige-windows-dist
+          path: |
+            release/*.exe
+
+  publish-release:
+    name: 自动发布到 GitHub Release（触发全网用户自动更新弹窗）
+    needs: [build-mac, build-win]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部双端产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+
+      - name: 上传双端安装包到对应版本 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "千机阁 $TAG · Windows + macOS 跨平台版" --notes "千机阁 $TAG 正式构建完成，包含 Windows 与 macOS (Apple Silicon / Intel) 开箱即用安装包。"
+          fi
+          gh release upload "$TAG" dist-artifacts/*/* --clobber
