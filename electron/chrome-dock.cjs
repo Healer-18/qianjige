@@ -429,11 +429,6 @@ while ($true) {
     }
     this.launchingSet.add(accountId);
 
-    // 先同步清理上次可能残留的同账号孤立 Chrome 进程，杜绝出现两个重复登录窗口
-    if (process.platform === 'win32') {
-      this.sendBridge({ op: 'close', key: safeId, marker });
-    }
-
     const args = [
       `--user-data-dir=${profileDir}`,
       `--app=${targetUrl}`,
@@ -450,35 +445,33 @@ while ($true) {
       args.push('--no-proxy-server');
     }
 
-    // 稍等 120ms 确保旧进程已退出，再只启动一次并由桥接线程原子一次到位无边框融合
-    setTimeout(() => {
-      try {
-        const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
-        child.unref();
+    // 同步登记并启动（不再发异步 close 导致误杀刚拉起的新 Chrome 进程！）
+    this.dockedMap.set(accountId, {
+      safeId,
+      marker,
+      profileDir,
+      browserName: browser.name,
+      visible: true,
+      bounds
+    });
 
-        this.dockedMap.set(accountId, {
-          safeId,
-          marker,
-          profileDir,
-          browserName: browser.name,
-          visible: true,
-          bounds
-        });
+    try {
+      const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
+      child.unref();
 
-        this.sendBridge({
-          op: 'waitAttach',
-          key: safeId,
-          marker,
-          owner: this.getOwnerHwndString(),
-          x: phy.x,
-          y: phy.y,
-          w: phy.w,
-          h: phy.h
-        });
-      } finally {
-        setTimeout(() => this.launchingSet.delete(accountId), 1500);
-      }
-    }, process.platform === 'win32' ? 120 : 0);
+      this.sendBridge({
+        op: 'waitAttach',
+        key: safeId,
+        marker,
+        owner: this.getOwnerHwndString(),
+        x: phy.x,
+        y: phy.y,
+        w: phy.w,
+        h: phy.h
+      });
+    } finally {
+      setTimeout(() => this.launchingSet.delete(accountId), 1500);
+    }
 
     return { ok: true, browserName: browser.name, profileDir, docked: true };
   }
