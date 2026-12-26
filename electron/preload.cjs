@@ -58,5 +58,6 @@ contextBridge.exposeInMainWorld('aihub', {
   getSystemMemory: () => ipcRenderer.invoke('system:getMemory'),
   createDesktopShortcut: () => ipcRenderer.invoke('system:createDesktopShortcut'),
   translateText: (params) => ipcRenderer.invoke('system:translate', params),
-  translateBatch: (params) => ipcRenderer.invoke('system:translateBatch', params)
+  translateBatch: (params) => ipcRenderer.invoke('system:translateBatch', params),
+  fetchAvatarDataUrl: (params) => ipcRenderer.invoke('account:fetchAvatarDataUrl', params)
 });

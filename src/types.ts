@@ -308,6 +308,12 @@ export interface AihubBridge {
     translated: string[];
     error?: string;
   }>;
+  fetchAvatarDataUrl: (params: {
+    partition?: string;
+    url?: string;
+    webContentsId?: number;
+    rect?: { x: number; y: number; width: number; height: number };
+  }) => Promise<{ ok: boolean; dataUrl?: string }>;
 }
 
 declare global {

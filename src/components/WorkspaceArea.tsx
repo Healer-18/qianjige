@@ -34,6 +34,7 @@ export interface QuotaDetectedInfo {
   resetAt?: string;
   email?: string;
   avatarUrl?: string;
+  avatarRect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface WebviewHandle {
@@ -260,76 +261,103 @@ const READ_QUOTA_SCRIPT = `(() => {
     if (detailParts.length > 0) resetAt = detailParts.join(' · ');
   }
 
-  // 自动抓取当前已登录账号设置的真实个人头像（严格过滤尺寸与比例，绝不误抓聊天气泡大图或图标）
+  // 自动抓取当前已登录账号设置的真实个人头像（通吃 <img> / <canvas> / <video> / CSS背景图，优先精准锁定 Muse 右侧栏大圆头像）
   let avatarUrl = undefined;
+  let avatarRect = undefined;
   if (loggedIn) {
     try {
-      const selectors = [
-        'img[alt*="avatar" i]',
-        'img[alt*="profile" i]',
-        'img[alt*="头像"]',
-        'img[alt*="user" i]',
-        'img[alt*="Muse" i]',
-        'img[class*="avatar" i]',
-        'img[data-testid*="avatar" i]',
-        '[aria-label*="Account" i] img',
-        '[aria-label*="账户" i] img',
-        '[aria-label*="个人" i] img',
-        'header img',
-        'aside img'
-      ];
-      let picked = null;
-      const seen = new Set();
       const vw = window.innerWidth || 1200;
       const vh = window.innerHeight || 800;
 
-      for (const sel of selectors) {
-        const list = Array.from(document.querySelectorAll(sel));
-        for (const img of list) {
-          if (seen.has(img)) continue;
-          seen.add(img);
-          const src = img.currentSrc || img.src || '';
-          if (!src || src.startsWith('data:image/svg')) continue;
-          if (!img.complete || img.naturalWidth < 24 || img.naturalHeight < 24) continue;
-          const rect = img.getBoundingClientRect();
-          if (rect.width < 22 || rect.height < 22 || rect.width > 180 || rect.height > 180) continue;
-          const ratio = rect.width / rect.height;
-          if (ratio < 0.72 || ratio > 1.38) continue;
-          // 排除正中偏下聊天消息流中的插图（头像通常在顶部、左侧栏或右侧栏，或是圆形 rounded-full）
-          const cs = getComputedStyle(img);
-          const br = parseFloat(cs.borderRadius) || 0;
-          const isRound = br >= rect.width * 0.35 || cs.borderRadius.includes('%');
-          const inChrome = rect.top < 140 || rect.left < 180 || rect.right > vw - 280 || rect.bottom > vh - 120;
-          if (!isRound && !inChrome) continue;
-          picked = img;
-          break;
+      const isCircularNode = (el) => {
+        let cur = el;
+        for (let d = 0; d < 4 && cur; d++) {
+          const cs = getComputedStyle(cur);
+          const br = cs.borderRadius || '';
+          const num = parseFloat(br) || 0;
+          const r = cur.getBoundingClientRect();
+          if (br.includes('50%') || br.includes('999') || (r.width > 0 && num >= r.width * 0.36)) {
+            return true;
+          }
+          cur = cur.parentElement;
         }
-        if (picked) break;
+        return false;
+      };
+
+      const candidates = [];
+      const nodes = Array.from(document.querySelectorAll('img, canvas, video, [style*="background-image"]'));
+      for (const el of nodes) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 26 || rect.height < 26 || rect.width > 220 || rect.height > 220) continue;
+        if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
+        const ratio = rect.width / rect.height;
+        if (ratio < 0.76 || ratio > 1.32) continue;
+
+        let src = '';
+        if (el.tagName === 'IMG') {
+          src = el.currentSrc || el.src || '';
+          if (!src || src.startsWith('data:image/svg') || !el.complete || el.naturalWidth < 24) continue;
+        } else if (el.tagName === 'VIDEO') {
+          if (el.readyState < 2) continue;
+        } else if (el.tagName !== 'CANVAS') {
+          const bg = getComputedStyle(el).backgroundImage || '';
+          const m = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+          if (!m || m[1].startsWith('data:image/svg')) continue;
+          src = m[1];
+        }
+
+        const isRound = isCircularNode(el);
+        const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
+        const hasKeyword = /avatar|profile|头像|user|muse|portrait|character/.test(altClass);
+        const inRightProfile = rect.left > vw * 0.62 && rect.top < 360 && rect.width >= 56;
+        const inHeaderOrCorner = rect.top < 110 || rect.left < 160 || rect.bottom > vh - 110;
+
+        if (!isRound && !hasKeyword && !inRightProfile) continue;
+        if (!inRightProfile && !inHeaderOrCorner && !hasKeyword) continue;
+
+        let score = 0;
+        if (inRightProfile) score += 60;
+        if (isRound) score += 35;
+        if (hasKeyword) score += 30;
+        if (rect.width >= 64 && rect.width <= 165) score += 20;
+        if (inHeaderOrCorner) score += 15;
+        if (el.tagName === 'IMG') score += 8;
+
+        candidates.push({ el, rect, src, score });
       }
 
-      if (picked) {
-        try {
-          const c = document.createElement('canvas');
-          c.width = 72;
-          c.height = 72;
-          const ctx = c.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(picked, 0, 0, 72, 72);
-            const dataUrl = c.toDataURL('image/png');
-            if (dataUrl && dataUrl.length > 200 && dataUrl.length < 120000) {
-              avatarUrl = dataUrl;
+      candidates.sort((a, b) => b.score - a.score);
+      const best = candidates[0];
+      if (best) {
+        avatarRect = {
+          x: best.rect.left,
+          y: best.rect.top,
+          width: best.rect.width,
+          height: best.rect.height
+        };
+        if (best.el.tagName === 'IMG' || best.el.tagName === 'CANVAS' || best.el.tagName === 'VIDEO') {
+          try {
+            const c = document.createElement('canvas');
+            c.width = 96;
+            c.height = 96;
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(best.el, 0, 0, 96, 96);
+              const dataUrl = c.toDataURL('image/png');
+              if (dataUrl && dataUrl.length > 350 && dataUrl.length < 180000) {
+                avatarUrl = dataUrl;
+              }
             }
-          }
-        } catch {
-          // 跨域图片无法 canvas 导出时，直接使用原始安全 https 链接
-          const rawSrc = picked.currentSrc || picked.src || '';
-          if (/^https?:\/\//i.test(rawSrc)) avatarUrl = rawSrc;
+          } catch {}
+        }
+        if (!avatarUrl && best.src && /^https?:\/\//i.test(best.src)) {
+          avatarUrl = best.src;
         }
       }
     } catch {}
   }
 
-  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl };
+  return { loggedIn, hasUsagePanel, percent, remaining, resetAt, avatarUrl, avatarRect };
 })();`;
 
 interface SingleWindowProps {
@@ -420,10 +448,36 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     let autoTimer: any = null;
     let usagePollTimer: any = null;
     let lastQuotaSig = '';
+    let hasCapturedAvatar = Boolean(account.avatarUrl);
 
-    const emitQuotaIfChanged = (info: QuotaDetectedInfo | null | undefined) => {
-      if (!info) return;
-      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 64) : ''}`;
+    const resolveAvatarData = async (info: QuotaDetectedInfo): Promise<QuotaDetectedInfo> => {
+      if (!info) return info;
+      if (info.avatarUrl && info.avatarUrl.startsWith('data:image/')) {
+        hasCapturedAvatar = true;
+        return info;
+      }
+      if ((info.avatarUrl || info.avatarRect) && window.aihub?.fetchAvatarDataUrl) {
+        try {
+          const wcId = wv.getWebContentsId?.() ?? undefined;
+          const res = await window.aihub.fetchAvatarDataUrl({
+            partition: account.partition,
+            url: info.avatarUrl,
+            webContentsId: wcId,
+            rect: info.avatarRect
+          });
+          if (res?.ok && res.dataUrl) {
+            hasCapturedAvatar = true;
+            return { ...info, avatarUrl: res.dataUrl };
+          }
+        } catch {}
+      }
+      return { ...info, avatarUrl: undefined };
+    };
+
+    const emitQuotaIfChanged = async (rawInfo: QuotaDetectedInfo | null | undefined) => {
+      if (!rawInfo) return;
+      const info = await resolveAvatarData(rawInfo);
+      const sig = `${info.loggedIn}|${info.hasUsagePanel}|${info.percent ?? ''}|${info.remaining ?? ''}|${info.resetAt ?? ''}|${info.avatarUrl ? info.avatarUrl.slice(0, 48) : ''}`;
       if (sig === lastQuotaSig) return;
       if (info.hasUsagePanel || info.loggedIn || info.avatarUrl) {
         lastQuotaSig = sig;
@@ -442,8 +496,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       },
       readQuotaInfo: async () => {
         try {
-          const info = await wv.executeJavaScript(READ_QUOTA_SCRIPT);
-          return info || { loggedIn: false };
+          const raw = await wv.executeJavaScript(READ_QUOTA_SCRIPT);
+          return raw ? await resolveAvatarData(raw) : { loggedIn: false };
         } catch {
           return { loggedIn: false };
         }
@@ -521,20 +575,21 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
 
-    // 针对 AI 窗口轻量巡检：只要用户在 Muse 里点开了「设置 -> 通用 -> 使用情况」，1~2 秒内自动精准同步真实额度
-    if (account.category === 'ai') {
-      usagePollTimer = setInterval(() => {
-        try {
-          const curUrl = (wv.getURL?.() || '').toLowerCase();
-          if (!curUrl || curUrl === 'about:blank') return;
-          wv.executeJavaScript(READ_QUOTA_SCRIPT)
-            .then((info: QuotaDetectedInfo) => {
-              if (info?.hasUsagePanel) emitQuotaIfChanged(info);
-            })
-            .catch(() => {});
-        } catch {}
-      }, 2200);
-    }
+    // 轻量巡检：自动捕获 Muse 官方「设置 -> 通用 -> 使用情况」真实额度，以及延迟加载出来的个人真实头像
+    usagePollTimer = setInterval(() => {
+      try {
+        const curUrl = (wv.getURL?.() || '').toLowerCase();
+        if (!curUrl || curUrl === 'about:blank') return;
+        if (account.category !== 'ai' && hasCapturedAvatar) return;
+        wv.executeJavaScript(READ_QUOTA_SCRIPT)
+          .then((info: QuotaDetectedInfo) => {
+            if (info?.hasUsagePanel || (!hasCapturedAvatar && (info?.avatarUrl || info?.avatarRect))) {
+              emitQuotaIfChanged(info);
+            }
+          })
+          .catch(() => {});
+      } catch {}
+    }, 2400);
 
     const onDidFail = (e: any) => {
       if (e.errorCode === -3) return;

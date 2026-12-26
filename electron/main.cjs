@@ -1176,8 +1176,8 @@ function registerIpcHandlers() {
           resolve({ ok: true, lnkPath: cmdPath });
           return;
         }
-        const lnkPath = path.join(desktopDir, '千机阁.lnk');
-        const targetVbs = path.join(PROJECT_ROOT, '无黑窗启动-千机阁.vbs');
+        const lnkPath = path.join(desktopDir, 'AIHUB工作室.lnk');
+        const targetVbs = path.join(PROJECT_ROOT, '无黑窗启动-AIHUB.vbs');
         const iconPath = path.join(PROJECT_ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
         const psScript = `
 $ws = New-Object -ComObject WScript.Shell;
@@ -1186,7 +1186,7 @@ $s.TargetPath = 'wscript.exe';
 $s.Arguments = '"${targetVbs.replace(/"/g, '""')}"';
 $s.WorkingDirectory = '${PROJECT_ROOT.replace(/'/g, "''")}';
 $s.IconLocation = '${iconPath.replace(/'/g, "''")},0';
-$s.Description = '千机阁 · 多 AI 独立隔离协作工作室';
+$s.Description = 'AIHUB STUDIO 多号隔离工作台';
 $s.Save();
 `;
         const child = spawn('powershell.exe', ['-NoProfile', '-Command', psScript], { windowsHide: true });
@@ -1270,6 +1270,54 @@ $s.Save();
     } catch (err) {
       return { ok: false, error: `翻译服务连接失败：${err?.message || '请检查网络'}` };
     }
+  });
+
+  // 自动抓取隔离账号的真实个人头像（支持走独立分区 Cookie/代理拉原图，也支持对 WebGL/视频/防盗链头像做像素级精准裁剪）
+  ipcMain.handle('account:fetchAvatarDataUrl', async (_e, { partition, url, webContentsId, rect }) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      try {
+        const ses = partition ? session.fromPartition(partition) : session.defaultSession;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        const resp = await ses.fetch(url, {
+          signal: controller.signal,
+          headers: { Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8' }
+        });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const ct = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf.length > 150 && buf.length < 1500000 && ct.startsWith('image/')) {
+            return { ok: true, dataUrl: `data:${ct};base64,${buf.toString('base64')}` };
+          }
+        }
+      } catch {}
+    }
+
+    if (webContentsId && rect && rect.width >= 20 && rect.height >= 20) {
+      try {
+        const wc = webContents.fromId(webContentsId);
+        if (wc && !wc.isDestroyed()) {
+          const zf = wc.getZoomFactor?.() || 1;
+          const safeRect = {
+            x: Math.max(0, Math.round(rect.x * zf)),
+            y: Math.max(0, Math.round(rect.y * zf)),
+            width: Math.max(20, Math.min(320, Math.round(rect.width * zf))),
+            height: Math.max(20, Math.min(320, Math.round(rect.height * zf)))
+          };
+          const img = await wc.capturePage(safeRect);
+          if (!img.isEmpty()) {
+            const resized = img.resize({ width: 96, height: 96, quality: 'better' });
+            const dataUrl = resized.toDataURL();
+            if (dataUrl && dataUrl.length > 200) {
+              return { ok: true, dataUrl };
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return { ok: false };
   });
 }
 
