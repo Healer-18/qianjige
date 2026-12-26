@@ -464,6 +464,7 @@ function fetchViaSession(ses, url, timeoutMs = 8000) {
           clearTimeout(timer);
           resolve({
             status: res.statusCode,
+            statusCode: res.statusCode,
             latency: Date.now() - start,
             body: Buffer.concat(chunks).toString('utf8')
           });
@@ -1476,9 +1477,9 @@ $s.Save();
       const res = await fetchViaSession(
         session.defaultSession,
         'https://api.github.com/repos/Healer-18/qianjige/releases/latest',
-        7000
+        9000
       );
-      if (res.statusCode === 200) {
+      if ((res.status ?? res.statusCode) === 200) {
         const rel = JSON.parse(res.body);
         const latestVersion = String(rel.tag_name || rel.name || '').replace(/^v/i, '').trim();
         if (latestVersion) {
@@ -1505,10 +1506,10 @@ $s.Save();
     try {
       const res = await fetchViaSession(
         session.defaultSession,
-        'https://raw.githubusercontent.com/Healer-18/qianjige/main/version.json',
-        6500
+        `https://raw.githubusercontent.com/Healer-18/qianjige/main/version.json?t=${Date.now()}`,
+        9000
       );
-      if (res.statusCode === 200) {
+      if ((res.status ?? res.statusCode) === 200) {
         const info = JSON.parse(res.body);
         const latestVersion = String(info.version || '').replace(/^v/i, '').trim();
         if (latestVersion) {
