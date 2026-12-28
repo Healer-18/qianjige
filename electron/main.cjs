@@ -1454,61 +1454,114 @@ $s.Save();
     });
   });
 
-  // 高速免密钥并发+内存缓存批量翻译引擎（支持全页几百条文本 200ms 级并发丝滑翻译，重复词条 0ms 瞬出）
+  // 高速免密钥并发+内存缓存批量翻译引擎（主通道：Chrome 官方批量 JSON 数组接口 dict-chrome-ex；彻底移除易触发配额乱码的 MyMemory，内置防异常文本熔断保护）
   const TRANSLATE_CACHE = new Map();
-  const TRANSLATE_CACHE_MAX = 12000;
+  const TRANSLATE_CACHE_MAX = 15000;
 
   function cacheSetTranslation(key, val) {
     if (TRANSLATE_CACHE.size >= TRANSLATE_CACHE_MAX) {
-      // 淘汰最早的 2000 条保持内存极低占用
       let removed = 0;
       for (const k of TRANSLATE_CACHE.keys()) {
         TRANSLATE_CACHE.delete(k);
         removed += 1;
-        if (removed >= 2000) break;
+        if (removed >= 2500) break;
       }
     }
     TRANSLATE_CACHE.set(key, val);
   }
 
-  async function translateChunkViaGoogle(chunk, targetLang) {
-    if (!chunk.length) return [];
+  // 防污染熔断器：绝对禁止任何接口报错/配额警告/HTML 页面写入网页或缓存！
+  function isValidTranslation(dst, src) {
+    if (!dst || typeof dst !== 'string') return false;
+    const clean = dst.trim();
+    if (!clean) return false;
+    if (/MYMEMORY\s+WARNING|USAGELIMITS\.PHP|QUERY\s+LENGTH\s+LIMIT|PLEASE\s+SELECT\s+TWO\s+DISTINCT|TOO\s+MANY\s+REQUESTS|<!doctype|<html|<head>|<title>Sorry/i.test(clean)) {
+      return false;
+    }
+    // 防止任意超长错误提示覆盖短按钮（如 5 字符按钮被替换成 150 字符英文警告）
+    if (src && clean.length > Math.max(80, src.length * 6 + 40)) {
+      return false;
+    }
+    return true;
+  }
+
+  async function postFormViaSession(url, formBody, timeoutMs = 6500) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await session.defaultSession.fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        },
+        body: formBody,
+        signal: controller.signal
+      });
+      const text = await resp.text();
+      return { status: resp.status, body: text };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function translateChunkViaChromeBatch(chunk, targetLang) {
+    if (!chunk.length) return null;
+    const cleaned = chunk.map((t) => String(t || '').replace(/\r?\n+/g, ' ').trim());
+    const formBody = cleaned.map((s) => `q=${encodeURIComponent(s)}`).join('&');
+    const url = `https://translate.googleapis.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(targetLang)}`;
+    try {
+      const res = await postFormViaSession(url, formBody, 7000);
+      if (res.status !== 200 || !res.body) return null;
+      const data = JSON.parse(res.body);
+      if (!Array.isArray(data)) return null;
+
+      // 单条返回形态可能是 ["译文", "en"] 或 [["译文", "en"]]
+      if (chunk.length === 1) {
+        const one =
+          typeof data[0] === 'string'
+            ? data[0]
+            : Array.isArray(data[0]) && typeof data[0][0] === 'string'
+              ? data[0][0]
+              : '';
+        return isValidTranslation(one, cleaned[0]) ? [one.trim()] : null;
+      }
+
+      if (data.length === chunk.length) {
+        const out = data.map((entry, idx) => {
+          const val =
+            typeof entry === 'string'
+              ? entry
+              : Array.isArray(entry) && typeof entry[0] === 'string'
+                ? entry[0]
+                : '';
+          return isValidTranslation(val, cleaned[idx]) ? val.trim() : cleaned[idx];
+        });
+        return out;
+      }
+    } catch {}
+    return null;
+  }
+
+  async function translateChunkViaGtxFallback(chunk, targetLang) {
+    if (!chunk.length) return null;
     const cleaned = chunk.map((t) => String(t || '').replace(/\r?\n+/g, ' ').trim());
     const joined = cleaned.join('\n');
     const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(joined)}`;
     try {
-      const res = await fetchViaSession(session.defaultSession, url, 5000);
-      if ((res.status ?? res.statusCode) === 200 && res.body) {
+      const res = await fetchViaSession(session.defaultSession, url, 5500);
+      if ((res.status ?? res.statusCode) === 200 && res.body && res.body.trim().startsWith('[')) {
         const data = JSON.parse(res.body);
         if (Array.isArray(data?.[0])) {
           const full = data[0].map((seg) => seg[0] || '').join('');
           const lines = full.split(/\r?\n/).map((s) => s.trim());
           if (lines.length === chunk.length) {
-            return lines;
+            return lines.map((val, idx) => (isValidTranslation(val, cleaned[idx]) ? val : cleaned[idx]));
           }
         }
       }
     } catch {}
-
-    // 极少数情况 Google 合并或拆分了换行：二分拆块精准重试（绝不轻易丢弃整批！）
-    if (chunk.length > 1) {
-      const mid = Math.ceil(chunk.length / 2);
-      const [left, right] = await Promise.all([
-        translateChunkViaGoogle(chunk.slice(0, mid), targetLang),
-        translateChunkViaGoogle(chunk.slice(mid), targetLang)
-      ]);
-      return [...left, ...right];
-    }
-
-    // 单条兜底（MyMemory）
-    try {
-      const u2 = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleaned[0].slice(0, 300))}&langpair=en|${encodeURIComponent(targetLang)}`;
-      const r2 = await fetchViaSession(session.defaultSession, u2, 3500);
-      const d2 = JSON.parse(r2.body);
-      const t2 = d2?.responseData?.translatedText;
-      if (t2 && typeof t2 === 'string') return [t2.trim()];
-    } catch {}
-    return [chunk[0]];
+    return null;
   }
 
   async function fastTranslateBatch(texts, targetLang = 'zh-CN') {
@@ -1526,7 +1579,7 @@ $s.Save();
       }
       const cacheKey = `${targetLang}\x00${norm}`;
       const hit = TRANSLATE_CACHE.get(cacheKey);
-      if (hit !== undefined) {
+      if (hit !== undefined && isValidTranslation(hit, norm)) {
         results[i] = hit;
       } else {
         const list = uncachedIdxMap.get(norm);
@@ -1541,13 +1594,13 @@ $s.Save();
 
     if (uncachedList.length === 0) return results;
 
-    // 按编码后 URL 长度（<= 1900 字符）和条数（<= 32 条）切分安全块，避免触发 GET 长度截断
+    // 按 POST 安全块（每块最多 42 条且编码体 <= 3600 字符）分批，大幅减少请求次数、杜绝 429 限流
     const chunks = [];
     let cur = [];
     let curEncodedLen = 0;
     for (const item of uncachedList) {
-      const encLen = encodeURIComponent(item).length + 3;
-      if (cur.length > 0 && (cur.length >= 32 || curEncodedLen + encLen > 1900)) {
+      const encLen = encodeURIComponent(item).length + 4;
+      if (cur.length > 0 && (cur.length >= 42 || curEncodedLen + encLen > 3600)) {
         chunks.push(cur);
         cur = [];
         curEncodedLen = 0;
@@ -1557,20 +1610,34 @@ $s.Save();
     }
     if (cur.length > 0) chunks.push(cur);
 
-    // 4 路并发翻译，全页几百个词条 200~450ms 瞬间完成！
-    const CONCURRENCY = 4;
+    // 2 路温和并发：极速且对共享代理 IP 友好，绝不刷爆限流；失败安全保持原文、绝不写任何警告乱码！
+    const CONCURRENCY = 2;
     let cursor = 0;
     const workers = Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
       while (cursor < chunks.length) {
         const idx = cursor++;
         const chunk = chunks[idx];
-        const translatedChunk = await translateChunkViaGoogle(chunk, targetLang);
-        for (let j = 0; j < chunk.length; j++) {
-          const src = chunk[j];
-          const dst = (translatedChunk[j] || src).trim();
-          cacheSetTranslation(`${targetLang}\x00${src}`, dst);
-          const targets = uncachedIdxMap.get(src) || [];
-          for (const ti of targets) results[ti] = dst;
+        let translatedChunk = await translateChunkViaChromeBatch(chunk, targetLang);
+        if (!translatedChunk) {
+          translatedChunk = await translateChunkViaGtxFallback(chunk, targetLang);
+        }
+        if (Array.isArray(translatedChunk) && translatedChunk.length === chunk.length) {
+          for (let j = 0; j < chunk.length; j++) {
+            const src = chunk[j];
+            const dst = (translatedChunk[j] || '').trim();
+            const ok = isValidTranslation(dst, src);
+            if (ok && dst !== src) {
+              cacheSetTranslation(`${targetLang}\x00${src}`, dst);
+            }
+            const targets = uncachedIdxMap.get(src) || [];
+            for (const ti of targets) results[ti] = ok ? dst : texts[ti];
+          }
+        } else {
+          // 网络不可用或限流时安全保留原文，且绝不写入缓存
+          for (let j = 0; j < chunk.length; j++) {
+            const targets = uncachedIdxMap.get(chunk[j]) || [];
+            for (const ti of targets) results[ti] = texts[ti];
+          }
         }
       }
     });
@@ -1597,26 +1664,26 @@ $s.Save();
     const isMostlyChinese = /[\u4e00-\u9fa5]/.test(clean);
     const sourceLang = from === 'auto' ? (isMostlyChinese ? 'zh-CN' : 'en') : from;
     const targetLang = to === 'auto' ? (isMostlyChinese ? 'en' : 'zh-CN') : to;
+    // 1. 优先 Chrome 官方批量接口（极速、不限流、质量最高）
+    const batchRes = await translateChunkViaChromeBatch([clean.slice(0, 1800)], targetLang);
+    if (batchRes && batchRes[0] && isValidTranslation(batchRes[0], clean)) {
+      return { ok: true, translated: batchRes[0], sourceLang, targetLang };
+    }
+    // 2. 备用 Google gtx 接口
     try {
       const gUrl = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(clean.slice(0, 1200))}`;
       const gRes = await fetchViaSession(session.defaultSession, gUrl, 5500);
-      const gData = JSON.parse(gRes.body);
-      if (Array.isArray(gData?.[0])) {
-        const translated = gData[0].map((seg) => seg[0] || '').join('');
-        if (translated) return { ok: true, translated, sourceLang, targetLang };
+      if ((gRes.status ?? gRes.statusCode) === 200 && gRes.body && gRes.body.trim().startsWith('[')) {
+        const gData = JSON.parse(gRes.body);
+        if (Array.isArray(gData?.[0])) {
+          const translated = gData[0].map((seg) => seg[0] || '').join('').trim();
+          if (isValidTranslation(translated, clean)) {
+            return { ok: true, translated, sourceLang, targetLang };
+          }
+        }
       }
     } catch {}
-    try {
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 500))}&langpair=${encodeURIComponent(sourceLang)}|${encodeURIComponent(targetLang)}`;
-      const res = await fetchViaSession(session.defaultSession, url, 6000);
-      const data = JSON.parse(res.body);
-      if (data?.responseData?.translatedText) {
-        return { ok: true, translated: data.responseData.translatedText, sourceLang, targetLang };
-      }
-      return { ok: false, error: '翻译接口未返回结果' };
-    } catch (err) {
-      return { ok: false, error: `翻译服务连接失败：${err?.message || '请检查网络'}` };
-    }
+    return { ok: false, error: '翻译服务暂时繁忙或需要开启代理，请稍后重试' };
   });
 
   // 自动抓取隔离账号的真实个人头像（支持走独立分区 Cookie/代理拉原图，也支持对 WebGL/视频/防盗链头像做像素级精准裁剪）
