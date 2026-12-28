@@ -173,39 +173,46 @@ const INSTALL_TRANSLATE_OBSERVER_SCRIPT = String.raw`(() => {
   return true;
 })();`;
 
-// 全页深度丝滑提取英文（包含隐藏悬停下拉菜单、按钮、输入框占位符、下拉选项与提示文字；首屏可见优先、去重缓存、严密跳过图标字体与品牌名、零重排不卡顿）
+// 全页深度丝滑提取英文（包含隐藏悬停下拉菜单、role="presentation"/aria-hidden 折叠菜单、按钮、多行输入框占位符、下拉选项与 Shadow DOM；首屏可见优先、去重缓存、精准跳过图标字体与品牌名、零重排不卡顿）
 const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
-  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA','MAT-ICON','KBD','SAMP','VAR']);
+  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','MAT-ICON','KBD','SAMP','VAR']);
   const BRAND_KEEP = /^(Gemini|Muse|Claude|ChatGPT|DeepSeek|Grok|OpenAI|Meta|Kimi|YouTube|TikTok|Google|GitHub|X|USPS|UPS|FedEx|DHL|EMS|API|URL|IP|HTTP|HTTPS|JSON|PDF|ZIP|OK)$/i;
-  const ICON_FONT_RE = /material|symbol|icon|fontawesome|icomoon|codicon|lucide|glyph|remixicon|feather|octicon|bootstrap-icons|ionicons/i;
+  const ICON_FONT_RE = /material|symbol|fontawesome|icomoon|codicon|lucide|glyph|remixicon|feather|octicon|bootstrap-icons|ionicons/i;
   const ICON_CLASS_RE = /\b(material-icons|material-symbols|google-symbols|mat-icon|fa|fas|far|fab|fa-[a-z0-9-]+|bi-[a-z0-9-]+|ri-[a-z0-9-]+|glyphicon)\b/i;
 
   if (!window.__aihubTransDone) window.__aihubTransDone = new WeakMap();
   const doneMap = window.__aihubTransDone;
   const iconCache = new WeakMap();
 
-  const isIconElement = (el) => {
+  const isIconElement = (el, forTextNode) => {
     if (!el || el.nodeType !== 1) return false;
-    if (iconCache.has(el)) return iconCache.get(el);
+    const cacheKey = forTextNode ? el : null;
+    if (cacheKey && iconCache.has(cacheKey)) return iconCache.get(cacheKey);
     let result = false;
     let cur = el;
     for (let d = 0; d < 3 && cur && cur.nodeType === 1; d++) {
       if (skipTags.has(cur.tagName)) { result = true; break; }
-      if (cur.tagName === 'I' && (cur.className || cur.getAttribute('aria-hidden') === 'true')) { result = true; break; }
+      if (forTextNode && cur.tagName === 'TEXTAREA') { result = true; break; }
       if (cur.isContentEditable) { result = true; break; }
       if (cur.getAttribute('translate') === 'no' || cur.classList?.contains('notranslate')) { result = true; break; }
-      if (cur.getAttribute('aria-hidden') === 'true') { result = true; break; }
-      const role = (cur.getAttribute('role') || '').toLowerCase();
-      if (role === 'img' || role === 'presentation') { result = true; break; }
-      const cls = typeof cur.className === 'string' ? cur.className : '';
-      if (cls && ICON_CLASS_RE.test(cls)) { result = true; break; }
-      try {
-        const ff = getComputedStyle(cur).fontFamily || '';
-        if (ICON_FONT_RE.test(ff)) { result = true; break; }
-      } catch {}
+      // 仅对真正的叶子图标元素判断图标类名与 role="img"（绝不误杀带 role="presentation" 或 aria-hidden="true" 的整个折叠下拉菜单容器！）
+      const isLeaf = cur.children.length === 0;
+      if (isLeaf) {
+        if (cur.tagName === 'I' && (cur.className || cur.getAttribute('aria-hidden') === 'true')) { result = true; break; }
+        const role = (cur.getAttribute('role') || '').toLowerCase();
+        if (role === 'img') { result = true; break; }
+        const cls = typeof cur.className === 'string' ? cur.className : '';
+        if (cls && ICON_CLASS_RE.test(cls)) { result = true; break; }
+      }
+      if (d === 0) {
+        try {
+          const ff = getComputedStyle(cur).fontFamily || '';
+          if (ICON_FONT_RE.test(ff)) { result = true; break; }
+        } catch {}
+      }
       cur = cur.parentElement;
     }
-    iconCache.set(el, result);
+    if (cacheKey) iconCache.set(cacheKey, result);
     return result;
   };
 
@@ -226,7 +233,7 @@ const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
   const groupByText = new Map();
   let totalNodes = 0;
   let hasMore = false;
-  const MAX_UNIQUE = 480;
+  const MAX_UNIQUE = 650;
 
   const addTarget = (normText, target, isVisible) => {
     let grp = groupByText.get(normText);
@@ -244,14 +251,14 @@ const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
     totalNodes += 1;
   };
 
-  // 1. 全文档文本节点扫描（包含所有悬停才展开的下拉菜单与折叠面板，让悬停瞬间即全中文！）
-  const root = document.body || document.documentElement;
-  if (root) {
+  const scanRoot = (root) => {
+    if (!root) return;
+    // 1. 全文档文本节点扫描（包含所有悬停才展开的下拉菜单、role="presentation" 导航项与折叠面板！）
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
-      if (!parent || isIconElement(parent)) continue;
+      if (!parent || isIconElement(parent, true)) continue;
       const orig = node.nodeValue || '';
       if (doneMap.get(node) === orig) continue;
       const norm = orig.replace(/\s+/g, ' ').trim();
@@ -262,11 +269,11 @@ const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
       addTarget(norm, { kind: 'text', node, lead, trail }, isVis);
     }
 
-    // 2. 扫描输入框 placeholder、按钮 value 与下拉 <option>
+    // 2. 扫描单行/多行输入框 placeholder、按钮 value 与下拉 <option>（不再被 TEXTAREA 跳过！）
     const formEls = root.querySelectorAll('input[placeholder], textarea[placeholder], input[type="submit"][value], input[type="button"][value], option');
     for (let i = 0; i < formEls.length; i++) {
       const el = formEls[i];
-      if (isIconElement(el)) continue;
+      if (isIconElement(el, false)) continue;
       if (el.tagName === 'OPTION') {
         const orig = el.textContent || '';
         if (doneMap.get(el) === orig) continue;
@@ -287,7 +294,23 @@ const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
         }
       }
     }
-  }
+
+    // 3. 递归扫描开放 Shadow DOM 与同源 iframe
+    const allEls = root.querySelectorAll('*');
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (el.shadowRoot) scanRoot(el.shadowRoot);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument && el.contentDocument.body) {
+            scanRoot(el.contentDocument.body);
+          }
+        } catch {}
+      }
+    }
+  };
+
+  scanRoot(document.body || document.documentElement);
 
   // 可见首屏排最前，隐藏下拉菜单紧随其后
   const orderedTexts = visibleUnique.concat(hiddenUnique);
