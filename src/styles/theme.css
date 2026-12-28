@@ -229,6 +229,297 @@ body,
     #081424;
 }
 
+/* =====================================================================
+   ✨ 独立高定液态玻璃系列（完全不影响原有 8 套主题，独立可选！）
+   1. liquid-glacier   冰川琉璃（苹果官网级浅色水镜）
+   2. liquid-aqua      晴空水镜（澄澈蔚蓝高透）
+   3. liquid-porcelain 云端素瓷（东方暖玉留白）
+   4. liquid-obsidian  静夜曜晶（深空蓝黑水镜）
+   5. liquid-carbon    曜黑碳晶（纯粹暗黑石墨液态玻璃）
+   ===================================================================== */
+
+[data-theme='liquid-glacier'] {
+  --bg-app: #e7f0fa;
+  --bg-canvas: transparent;
+  --bg-panel: rgba(255, 255, 255, 0.58);
+  --bg-panel-2: rgba(255, 255, 255, 0.44);
+  --bg-card: rgba(255, 255, 255, 0.68);
+  --bg-elevated: rgba(255, 255, 255, 0.86);
+  --bg-hover: rgba(0, 113, 227, 0.09);
+  --border: rgba(255, 255, 255, 0.86);
+  --border-strong: rgba(0, 113, 227, 0.42);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #0071e3;
+  --accent-hover: #005bb8;
+  --accent-soft: rgba(0, 113, 227, 0.12);
+  --accent-2: #0ea5e9;
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.13);
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.13);
+  --danger: #dc2626;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 -1px 0 rgba(255, 255, 255, 0.45);
+  --shadow-sm: 0 4px 16px rgba(30, 58, 110, 0.06);
+  --shadow-md: 0 12px 34px rgba(30, 58, 110, 0.09);
+  --shadow-lg: 0 22px 54px rgba(30, 58, 110, 0.14);
+}
+
+[data-theme='liquid-glacier'] .app-shell {
+  background:
+    radial-gradient(115% 80% at 12% 6%, rgba(255, 255, 255, 0.96) 0%, rgba(235, 244, 255, 0.68) 44%, transparent 72%),
+    radial-gradient(90% 75% at 88% 12%, rgba(196, 224, 255, 0.82) 0%, transparent 62%),
+    radial-gradient(105% 85% at 62% 96%, rgba(214, 238, 250, 0.82) 0%, transparent 68%),
+    linear-gradient(160deg, #eef4fb 0%, #dceaf8 48%, #e9f1f9 100%);
+}
+
+[data-theme='liquid-aqua'] {
+  --bg-app: #d5eefc;
+  --bg-canvas: transparent;
+  --bg-panel: rgba(255, 255, 255, 0.52);
+  --bg-panel-2: rgba(242, 251, 255, 0.40);
+  --bg-card: rgba(255, 255, 255, 0.64);
+  --bg-elevated: rgba(255, 255, 255, 0.85);
+  --bg-hover: rgba(2, 132, 199, 0.10);
+  --border: rgba(255, 255, 255, 0.88);
+  --border-strong: rgba(2, 132, 199, 0.45);
+  --text-primary: #082032;
+  --text-secondary: #2c4a61;
+  --text-muted: #52738c;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-soft: rgba(2, 132, 199, 0.13);
+  --accent-2: #0d9488;
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.14);
+  --warning: #d97706;
+  --warning-soft: rgba(217, 119, 6, 0.14);
+  --danger: #dc2626;
+  --glass-bg: rgba(250, 254, 255, 0.72);
+  --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 rgba(186, 230, 253, 0.5);
+  --shadow-sm: 0 4px 16px rgba(14, 92, 138, 0.07);
+  --shadow-md: 0 12px 36px rgba(14, 92, 138, 0.10);
+  --shadow-lg: 0 24px 56px rgba(14, 92, 138, 0.15);
+}
+
+[data-theme='liquid-aqua'] .app-shell {
+  background:
+    radial-gradient(90% 75% at 18% 0%, rgba(255, 255, 255, 0.90) 0%, transparent 62%),
+    radial-gradient(85% 75% at 86% 18%, rgba(125, 211, 252, 0.70) 0%, transparent 62%),
+    radial-gradient(100% 80% at 32% 100%, rgba(153, 246, 228, 0.60) 0%, transparent 66%),
+    linear-gradient(165deg, #dff3ff 0%, #c8e7fb 46%, #dcf5f2 100%);
+}
+
+[data-theme='liquid-porcelain'] {
+  --bg-app: #f2ece3;
+  --bg-canvas: transparent;
+  --bg-panel: rgba(255, 253, 249, 0.62);
+  --bg-panel-2: rgba(255, 251, 245, 0.48);
+  --bg-card: rgba(255, 254, 251, 0.74);
+  --bg-elevated: rgba(255, 254, 252, 0.90);
+  --bg-hover: rgba(184, 59, 45, 0.09);
+  --border: rgba(255, 255, 255, 0.90);
+  --border-strong: rgba(184, 59, 45, 0.40);
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #78716c;
+  --accent: #b83b2d;
+  --accent-hover: #9f2e22;
+  --accent-soft: rgba(184, 59, 45, 0.11);
+  --accent-2: #b45309;
+  --success: #15803d;
+  --success-soft: rgba(21, 128, 61, 0.12);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.12);
+  --danger: #dc2626;
+  --glass-bg: rgba(255, 253, 249, 0.78);
+  --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.98), inset 0 -1px 0 rgba(236, 224, 208, 0.45);
+  --shadow-sm: 0 4px 16px rgba(84, 62, 42, 0.06);
+  --shadow-md: 0 12px 34px rgba(84, 62, 42, 0.085);
+  --shadow-lg: 0 22px 52px rgba(84, 62, 42, 0.13);
+}
+
+[data-theme='liquid-porcelain'] .app-shell {
+  background:
+    radial-gradient(100% 80% at 15% 8%, rgba(255, 253, 249, 0.98) 0%, transparent 65%),
+    radial-gradient(90% 80% at 88% 14%, rgba(242, 228, 212, 0.78) 0%, transparent 64%),
+    radial-gradient(100% 85% at 50% 100%, rgba(235, 230, 222, 0.84) 0%, transparent 68%),
+    linear-gradient(160deg, #f7f4ee 0%, #eee8de 52%, #f4efe6 100%);
+}
+
+[data-theme='liquid-obsidian'] {
+  --bg-app: #0b111d;
+  --bg-canvas: transparent;
+  --bg-panel: rgba(16, 25, 42, 0.56);
+  --bg-panel-2: rgba(22, 34, 56, 0.46);
+  --bg-card: rgba(20, 31, 52, 0.62);
+  --bg-elevated: rgba(24, 38, 64, 0.84);
+  --bg-hover: rgba(56, 189, 248, 0.13);
+  --border: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(56, 189, 248, 0.48);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #8da0b8;
+  --accent: #38bdf8;
+  --accent-hover: #0ea5e9;
+  --accent-soft: rgba(56, 189, 248, 0.18);
+  --accent-2: #818cf8;
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.16);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.16);
+  --danger: #fb7185;
+  --glass-bg: rgba(16, 25, 42, 0.72);
+  --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.34);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.46);
+  --shadow-lg: 0 24px 58px rgba(0, 0, 0, 0.64);
+}
+
+[data-theme='liquid-obsidian'] .app-shell {
+  background:
+    radial-gradient(95% 75% at 18% 8%, rgba(56, 114, 184, 0.34) 0%, transparent 60%),
+    radial-gradient(85% 75% at 85% 90%, rgba(30, 64, 118, 0.36) 0%, transparent 62%),
+    linear-gradient(160deg, #0b111d 0%, #0f1726 50%, #0a0f1a 100%);
+}
+
+/* 独立纯黑液态玻璃：曜黑碳晶（极致纯黑石墨玻璃 + 银白镜面高光折射边） */
+[data-theme='liquid-carbon'] {
+  --bg-app: #050608;
+  --bg-canvas: transparent;
+  --bg-panel: rgba(16, 18, 22, 0.66);
+  --bg-panel-2: rgba(24, 26, 32, 0.54);
+  --bg-card: rgba(20, 22, 27, 0.70);
+  --bg-elevated: rgba(28, 31, 38, 0.88);
+  --bg-hover: rgba(255, 255, 255, 0.09);
+  --border: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(229, 231, 235, 0.42);
+  --text-primary: #fafafa;
+  --text-secondary: #c4c9d4;
+  --text-muted: #828998;
+  --accent: #3f4654;
+  --accent-hover: #525b6c;
+  --accent-soft: rgba(255, 255, 255, 0.13);
+  --accent-2: #a1a1aa;
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.15);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.15);
+  --danger: #f87171;
+  --glass-bg: rgba(16, 18, 22, 0.78);
+  --lg-rim: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.48);
+  --shadow-md: 0 14px 38px rgba(0, 0, 0, 0.62);
+  --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.78);
+}
+
+[data-theme='liquid-carbon'] .app-shell {
+  background:
+    radial-gradient(90% 70% at 18% 6%, rgba(255, 255, 255, 0.085) 0%, transparent 56%),
+    radial-gradient(80% 70% at 84% 92%, rgba(148, 163, 184, 0.095) 0%, transparent 58%),
+    linear-gradient(160deg, #040507 0%, #0b0d11 52%, #050608 100%);
+}
+
+[data-theme='liquid-carbon'] .nav-tab.active,
+[data-theme='liquid-carbon'] .icon-pill.active {
+  color: #ffffff;
+}
+
+[data-theme='liquid-carbon'] .btn-primary {
+  background: linear-gradient(180deg, #f3f4f6 0%, #d4d4d8 100%);
+  color: #090b0f;
+  border-color: rgba(255, 255, 255, 0.78);
+}
+
+[data-theme='liquid-carbon'] .btn-primary:hover {
+  background: #ffffff;
+  color: #050608;
+}
+
+/* 液态玻璃系列专属光学磨砂与顶部菲涅尔高光折射边（严格限定仅新液态玻璃系列生效，绝不影响原主题！） */
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .top-nav,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .left-rail,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .account-sidebar,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .workspace-toolbar,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .card,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .account-card,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .browser-card,
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .floating-dock {
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  box-shadow: var(--shadow-sm), var(--lg-rim);
+}
+
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .floating-dock {
+  box-shadow: var(--shadow-lg), var(--lg-rim);
+}
+
+:is(
+  [data-theme='liquid-glacier'],
+  [data-theme='liquid-aqua'],
+  [data-theme='liquid-porcelain'],
+  [data-theme='liquid-obsidian'],
+  [data-theme='liquid-carbon']
+) .center-stage {
+  background: transparent;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

@@ -204,15 +204,35 @@ export default function App() {
     return () => mq.removeEventListener('change', handler);
   }, []);
 
+  const [solarHour, setSolarHour] = useState<number>(() => new Date().getHours());
+  useEffect(() => {
+    const t = window.setInterval(() => setSolarHour(new Date().getHours()), 5 * 60 * 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const resolveSolarLiquidTheme = (h: number): ThemeId => {
+    if (h >= 6 && h < 11) return 'liquid-glacier';
+    if (h >= 11 && h < 17) return 'liquid-aqua';
+    if (h >= 17 && h < 20) return 'liquid-porcelain';
+    return 'liquid-obsidian';
+  };
+
   const effectiveTheme =
     state.theme === 'system'
       ? systemPrefersDark
         ? 'obsidian-dark'
         : 'ivory-light'
-      : state.theme;
+      : state.theme === 'liquid-solar'
+        ? resolveSolarLiquidTheme(solarHour)
+        : state.theme;
 
   const resolvedMode: ResolvedColorMode =
-    effectiveTheme === 'ivory-light' || effectiveTheme === 'nordic-mist' || effectiveTheme === 'celadon-tea'
+    effectiveTheme === 'ivory-light' ||
+    effectiveTheme === 'nordic-mist' ||
+    effectiveTheme === 'celadon-tea' ||
+    effectiveTheme === 'liquid-glacier' ||
+    effectiveTheme === 'liquid-aqua' ||
+    effectiveTheme === 'liquid-porcelain'
       ? 'light'
       : 'dark';
 

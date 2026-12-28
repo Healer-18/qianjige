@@ -202,15 +202,21 @@ export const USER_AGENT_POOL = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
 ];
 
-export const THEME_OPTIONS: { id: ThemeId; name: string; desc: string; swatch: string }[] = [
-  { id: 'system', name: '跟随系统（推荐）', desc: '自动同步系统深色 / 浅色外观', swatch: 'linear-gradient(135deg, #f4f1ea 50%, #14161b 50%)' },
-  { id: 'ivory-light', name: '暖玉浅色', desc: '温润暖白 + 绯红高端质感', swatch: '#f4f1ea' },
-  { id: 'nordic-mist', name: '雾霭蓝灰（高定）', desc: '北欧极简冷灰白 + 靛蓝点睛，清爽高级', swatch: 'linear-gradient(135deg, #eef2f7 55%, #1d4ed8 100%)' },
-  { id: 'celadon-tea', name: '青瓷茶韵（高定）', desc: '宋瓷淡青玉 + 松石墨青，温润护眼格调高', swatch: 'linear-gradient(135deg, #ebf3ef 55%, #0f766e 100%)' },
-  { id: 'midnight-slate', name: '星夜暮蓝（高定）', desc: '深空石板蓝 + 冰川微光，通透静谧不刺眼', swatch: 'linear-gradient(135deg, #101726 55%, #38bdf8 100%)' },
-  { id: 'obsidian-dark', name: '曜石深色', desc: '极简黑灰磨砂质感，夜间专注工作', swatch: '#12141a' },
-  { id: 'liquid-glass', name: '液态玻璃', desc: '冰蓝通透玻璃光影层次', swatch: '#142a44' },
-  { id: 'eye-green', name: '护眼墨绿', desc: '低蓝光长时间创作护眼主题', swatch: '#10211c' }
+export const THEME_OPTIONS: { id: ThemeId; name: string; desc: string; swatch: string; group?: 'classic' | 'liquid' }[] = [
+  { id: 'system', name: '跟随系统（推荐）', desc: '自动同步系统深色 / 浅色外观', swatch: 'linear-gradient(135deg, #f4f1ea 50%, #14161b 50%)', group: 'classic' },
+  { id: 'ivory-light', name: '暖玉浅色', desc: '温润暖白 + 绯红高端质感', swatch: '#f4f1ea', group: 'classic' },
+  { id: 'nordic-mist', name: '雾霭蓝灰（高定）', desc: '北欧极简冷灰白 + 靛蓝点睛，清爽高级', swatch: 'linear-gradient(135deg, #eef2f7 55%, #1d4ed8 100%)', group: 'classic' },
+  { id: 'celadon-tea', name: '青瓷茶韵（高定）', desc: '宋瓷淡青玉 + 松石墨青，温润护眼格调高', swatch: 'linear-gradient(135deg, #ebf3ef 55%, #0f766e 100%)', group: 'classic' },
+  { id: 'midnight-slate', name: '星夜暮蓝（高定）', desc: '深空石板蓝 + 冰川微光，通透静谧不刺眼', swatch: 'linear-gradient(135deg, #101726 55%, #38bdf8 100%)', group: 'classic' },
+  { id: 'obsidian-dark', name: '曜石深色', desc: '极简黑灰磨砂质感，夜间专注工作', swatch: '#12141a', group: 'classic' },
+  { id: 'liquid-glass', name: '液态玻璃（经典深蓝）', desc: '经典冰蓝通透玻璃光影层次', swatch: '#142a44', group: 'classic' },
+  { id: 'eye-green', name: '护眼墨绿', desc: '低蓝光长时间创作护眼主题', swatch: '#10211c', group: 'classic' },
+  { id: 'liquid-glacier', name: '冰川琉璃（液态玻璃·浅）', desc: '苹果官网级冰白银蓝水镜玻璃，极致清爽大气', swatch: 'linear-gradient(135deg, #ffffff 15%, #d6e9fc 65%, #0071e3 100%)', group: 'liquid' },
+  { id: 'liquid-aqua', name: '晴空水镜（液态玻璃·清）', desc: '澄澈水天一色高透玻璃，轻盈呼吸留白', swatch: 'linear-gradient(135deg, #e0f4ff 20%, #bae6fd 65%, #0284c7 100%)', group: 'liquid' },
+  { id: 'liquid-porcelain', name: '云端素瓷（液态玻璃·暖）', desc: '东方暖玉留白 + 朱砂微点，温润高级耐看', swatch: 'linear-gradient(135deg, #faf7f2 25%, #e8dccb 70%, #b83b2d 100%)', group: 'liquid' },
+  { id: 'liquid-obsidian', name: '静夜曜晶（液态玻璃·深蓝黑）', desc: '深空熏黑水镜玻璃 + 冰川微光折射边', swatch: 'linear-gradient(135deg, #0b111d 35%, #1e3a5f 75%, #38bdf8 100%)', group: 'liquid' },
+  { id: 'liquid-carbon', name: '曜黑碳晶（液态玻璃·纯黑）', desc: '纯粹暗黑石墨液态玻璃 + 银白镜面高光边', swatch: 'linear-gradient(135deg, #050608 45%, #1b1e24 80%, #e5e7eb 100%)', group: 'liquid' },
+  { id: 'liquid-solar', name: '日光流转（液态玻璃·自动）', desc: '随真实日出/正午/黄昏/入夜自动流转玻璃天色', swatch: 'linear-gradient(135deg, #eef5fc 0%, #bae6fd 35%, #f2e4d4 68%, #0b111d 100%)', group: 'liquid' }
 ];
 
 export function createInitialAccounts(): AccountItem[] {

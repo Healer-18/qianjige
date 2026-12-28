@@ -179,19 +179,22 @@ export const TopNavBar: React.FC<Props> = ({
                 position: 'absolute',
                 right: 0,
                 top: 32,
-                width: 240,
-                background: 'var(--bg-card)',
+                width: 266,
+                maxHeight: '74vh',
+                overflowY: 'auto',
+                background: 'var(--bg-elevated)',
+                backdropFilter: 'blur(26px) saturate(185%)',
                 border: '1px solid var(--border)',
-                borderRadius: 12,
+                borderRadius: 14,
                 padding: 8,
                 boxShadow: 'var(--shadow-lg)',
                 zIndex: 140
               }}
             >
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '2px 6px 6px' }}>
-                外观风格（默认跟随系统深浅色）
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', padding: '2px 6px 5px' }}>
+                ✨ 液态玻璃系列（浅色 / 纯黑 / 自动流转）
               </div>
-              {THEME_OPTIONS.map((t) => (
+              {THEME_OPTIONS.filter((t) => t.group === 'liquid').map((t) => (
                 <button
                   key={t.id}
                   onClick={() => { onChangeTheme(t.id); closeMenus(); }}
@@ -201,9 +204,10 @@ export const TopNavBar: React.FC<Props> = ({
                     alignItems: 'center',
                     gap: 8,
                     padding: '7px 8px',
-                    borderRadius: 8,
+                    borderRadius: 9,
                     border: theme === t.id ? '1px solid var(--accent)' : '1px solid transparent',
                     background: theme === t.id ? 'var(--accent-soft)' : 'transparent',
+                    color: 'var(--text-primary)',
                     cursor: 'pointer',
                     textAlign: 'left',
                     marginBottom: 3
@@ -211,15 +215,56 @@ export const TopNavBar: React.FC<Props> = ({
                 >
                   <span
                     style={{
-                      width: 18,
-                      height: 18,
-                      borderRadius: 5,
+                      width: 20,
+                      height: 20,
+                      borderRadius: 6,
                       background: t.swatch,
                       border: '1px solid var(--border)',
                       flexShrink: 0
                     }}
                   />
-                  <div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700 }}>{t.name}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{t.desc}</div>
+                  </div>
+                </button>
+              ))}
+
+              <div style={{ height: 1, background: 'var(--border)', margin: '6px 4px' }} />
+
+              <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', padding: '2px 6px 5px' }}>
+                经典与高定外观（保留原版不变）
+              </div>
+              {THEME_OPTIONS.filter((t) => t.group !== 'liquid').map((t) => (
+                <button
+                  key={t.id}
+                  onClick={() => { onChangeTheme(t.id); closeMenus(); }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '7px 8px',
+                    borderRadius: 9,
+                    border: theme === t.id ? '1px solid var(--accent)' : '1px solid transparent',
+                    background: theme === t.id ? 'var(--accent-soft)' : 'transparent',
+                    color: 'var(--text-primary)',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    marginBottom: 3
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 6,
+                      background: t.swatch,
+                      border: '1px solid var(--border)',
+                      flexShrink: 0
+                    }}
+                  />
+                  <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 12, fontWeight: 700 }}>{t.name}</div>
                     <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{t.desc}</div>
                   </div>

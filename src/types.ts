@@ -6,7 +6,13 @@ export type ThemeId =
   | 'obsidian-dark'
   | 'midnight-slate'
   | 'liquid-glass'
-  | 'eye-green';
+  | 'eye-green'
+  | 'liquid-glacier'
+  | 'liquid-aqua'
+  | 'liquid-porcelain'
+  | 'liquid-obsidian'
+  | 'liquid-carbon'
+  | 'liquid-solar';
 
 export type ResolvedColorMode = 'light' | 'dark';
 
