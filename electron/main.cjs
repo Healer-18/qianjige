@@ -1311,6 +1311,7 @@ function registerIpcHandlers() {
         ses: fetchSes,
         puritySes: session.defaultSession,
         fetchViaSession,
+        upstreamProxyUrl: upstreamProxyUrl || mihomoRadarManager.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890',
         countries,
         maxSessions,
         maxRiskScore,

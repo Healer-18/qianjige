@@ -297,7 +297,7 @@ function indentPem(pem, spaces = 8) {
     .join('\n');
 }
 
-function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'http://127.0.0.1:7890', outputDir }) {
+function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'http://127.0.0.1:7890', dialerProxyUrl = '', outputDir }) {
   if (!Array.isArray(nodes) || nodes.length === 0) {
     return { ok: false, error: '请先至少勾选 1 个节点' };
   }
@@ -305,21 +305,27 @@ function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'htt
   let upHost = '127.0.0.1';
   let upPort = 7890;
   let upType = 'http';
-  try {
-    const u = new URL(upstreamProxyUrl.includes('://') ? upstreamProxyUrl : `http://${upstreamProxyUrl}`);
-    upHost = u.hostname || '127.0.0.1';
-    upPort = Number(u.port) || 7890;
-    upType = u.protocol.startsWith('socks') ? 'socks5' : 'http';
-  } catch {}
+  const effectiveUp = String(dialerProxyUrl || upstreamProxyUrl || 'http://127.0.0.1:7890').trim();
+  const isDirectUp = /^(direct|none):?\/?\/?$/i.test(effectiveUp);
+  if (!isDirectUp) {
+    try {
+      const u = new URL(effectiveUp.includes('://') ? effectiveUp : `http://${effectiveUp}`);
+      upHost = u.hostname || '127.0.0.1';
+      upPort = Number(u.port) || 7890;
+      upType = u.protocol.startsWith('socks') ? 'socks5' : 'http';
+    } catch {}
+  }
 
   const listeners = [];
   const proxies = [];
   const mappings = [];
   const usedNames = new Set();
 
-  proxies.push(
-    `  - name: upstream-clash\n    type: ${upType}\n    server: ${upHost}\n    port: ${upPort}`
-  );
+  if (!isDirectUp) {
+    proxies.push(
+      `  - name: upstream-clash\n    type: ${upType}\n    server: ${upHost}\n    port: ${upPort}`
+    );
+  }
 
   let portCursor = Math.max(1024, Math.min(60000, Number(startPort) || 10801));
 
@@ -348,10 +354,14 @@ function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'htt
       `    auth: ${ovpn.auth}`,
       `    username: vpn`,
       `    password: vpn`,
-      `    dialer-proxy: upstream-clash`,
+      `    remote-dns-resolve: true`,
+      `    dns:`,
+      `      - 1.1.1.1`,
+      `      - 8.8.8.8`,
+      !isDirectUp ? `    dialer-proxy: upstream-clash` : null,
       `    ca: |`,
       indentPem(ovpn.ca, 8)
-    ];
+    ].filter(Boolean);
     if (ovpn.cert) {
       block.push(`    cert: |`, indentPem(ovpn.cert, 8));
     }
@@ -381,21 +391,13 @@ function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'htt
   const firstProxyName = usedNames.values().next().value;
   const yaml = [
     `# 千机阁自动生成 · VPN Gate 低并发家宽多端口配置 (${new Date().toLocaleString('zh-CN')})`,
-    `# 前置代理: ${upType}://${upHost}:${upPort}`,
+    `# 前置代理: ${upstreamProxyUrl || 'direct'}`,
     'mixed-port: 0',
     'allow-lan: false',
     'mode: global',
     'log-level: info',
     'ipv6: false',
     'external-controller: 127.0.0.1:19090',
-    'dns:',
-    '  enable: true',
-    '  ipv6: false',
-    '  enhanced-mode: fake-ip',
-    '  fake-ip-range: 198.18.0.1/16',
-    '  nameserver:',
-    '    - https://1.1.1.1/dns-query',
-    '    - https://dns.google/dns-query',
     'listeners:',
     listeners.join('\n'),
     'proxies:',

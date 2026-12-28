@@ -291,6 +291,8 @@ export interface VpnGateNodeItem {
   firstSeen?: string;
   pinned?: boolean;
   poolStatus?: 'kept' | 'added';
+  handshakeOk?: boolean;
+  handshakeMs?: number;
   sessionLevel: 'low' | 'mid' | 'high';
   purity: IpPurityReport | null;
   purityError?: string;

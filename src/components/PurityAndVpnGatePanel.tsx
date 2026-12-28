@@ -882,6 +882,14 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
                           )}
                           <span style={{ color: 'var(--accent)' }}>{n.countryShort}</span>
                           <span style={{ fontFamily: 'monospace', userSelect: 'text', cursor: 'text' }}>{n.ip}</span>
+                          {n.handshakeOk && (
+                            <span
+                              className="latency-tag fast"
+                              title="已通过真实 OpenVPN 握手探测，可直接拉起隧道"
+                            >
+                              ⚡ 握手通{n.handshakeMs ? ` ${n.handshakeMs}ms` : ''}
+                            </span>
+                          )}
                           {renderStabilityBadge(n)}
                           <span className={`latency-tag ${n.sessions <= 5 ? 'fast' : n.sessions <= 15 ? 'mid' : 'slow'}`}>
                             <Users size={10} style={{ display: 'inline', marginRight: 2, verticalAlign: -1 }} />

@@ -8,6 +8,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const net = require('node:net');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const {
   checkIpPurity,
@@ -15,6 +17,278 @@ const {
   parseVpnGateCsv,
   parseOvpnConfig
 } = require('./vpngate-purity.cjs');
+
+function parseUpstreamSpec(upstreamProxyUrl) {
+  const raw = String(upstreamProxyUrl || '').trim();
+  if (!raw || /^(direct|none):?\/?\/?$/i.test(raw)) {
+    return { mode: 'direct', host: '', port: 0 };
+  }
+  try {
+    const u = new URL(raw.includes('://') ? raw : `http://${raw}`);
+    const proto = u.protocol.toLowerCase();
+    return {
+      mode: proto.startsWith('socks') ? 'socks5' : 'http',
+      host: u.hostname || '127.0.0.1',
+      port: Number(u.port) || 7890
+    };
+  } catch {
+    return { mode: 'http', host: '127.0.0.1', port: 7890 };
+  }
+}
+
+// 通过前置代理（HTTP CONNECT / SOCKS5 / 直连）建立到目标 IP:Port 的原始 TCP 隧道
+function openTunnelSocket(targetHost, targetPort, upstreamSpec, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (err, sock, leftover) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        try { sock?.destroy(); } catch {}
+        reject(err);
+      } else {
+        resolve({ sock, leftover: leftover || Buffer.alloc(0) });
+      }
+    };
+
+    const sock = upstreamSpec.mode === 'direct'
+      ? net.connect(targetPort, targetHost)
+      : net.connect(upstreamSpec.port, upstreamSpec.host);
+
+    const timer = setTimeout(() => done(new Error('tunnel timeout'), sock), timeoutMs);
+    sock.on('error', (err) => done(err, sock));
+
+    if (upstreamSpec.mode === 'direct') {
+      sock.once('connect', () => done(null, sock));
+      return;
+    }
+
+    if (upstreamSpec.mode === 'socks5') {
+      let step = 'greeting';
+      let buf = Buffer.alloc(0);
+      sock.once('connect', () => {
+        sock.write(Buffer.from([0x05, 0x01, 0x00]));
+      });
+      const onData = (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (step === 'greeting') {
+          if (buf.length < 2) return;
+          if (buf[0] !== 0x05 || buf[1] !== 0x00) {
+            sock.removeListener('data', onData);
+            return done(new Error('socks5 auth rejected'), sock);
+          }
+          buf = buf.slice(2);
+          step = 'connect';
+          const isV4 = net.isIP(targetHost) === 4;
+          const hostBuf = isV4
+            ? Buffer.from(targetHost.split('.').map(Number))
+            : Buffer.from(targetHost, 'utf8');
+          const req = isV4
+            ? Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x01]), hostBuf, Buffer.from([(targetPort >> 8) & 0xff, targetPort & 0xff])])
+            : Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, hostBuf.length]), hostBuf, Buffer.from([(targetPort >> 8) & 0xff, targetPort & 0xff])]);
+          sock.write(req);
+        }
+        if (step === 'connect') {
+          if (buf.length < 4) return;
+          if (buf[0] !== 0x05 || buf[1] !== 0x00) {
+            sock.removeListener('data', onData);
+            return done(new Error(`socks5 connect failed (${buf[1]})`), sock);
+          }
+          let need = 4;
+          if (buf[3] === 0x01) need = 10;
+          else if (buf[3] === 0x04) need = 22;
+          else if (buf[3] === 0x03) {
+            if (buf.length < 5) return;
+            need = 5 + buf[4] + 2;
+          }
+          if (buf.length < need) return;
+          const rest = buf.slice(need);
+          sock.removeListener('data', onData);
+          done(null, sock, rest);
+        }
+      };
+      sock.on('data', onData);
+      return;
+    }
+
+    // HTTP CONNECT
+    let buf = Buffer.alloc(0);
+    sock.once('connect', () => {
+      sock.write(`CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n\r\n`);
+    });
+    const onData = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf('\r\n\r\n');
+      if (idx === -1) return;
+      const statusLine = buf.slice(0, idx).toString('latin1').split('\r\n')[0];
+      sock.removeListener('data', onData);
+      if (!/\s200\s/.test(statusLine)) {
+        return done(new Error(`HTTP CONNECT ${statusLine}`), sock);
+      }
+      done(null, sock, buf.slice(idx + 4));
+    };
+    sock.on('data', onData);
+  });
+}
+
+// 极速实测单个 VPN Gate TCP 节点是否真正响应 OpenVPN 握手（发送 2x HARD_RESET_CLIENT_V2 破除 SoftEther >=19 字节检测死锁）
+async function probeVpnGateTcpHandshake(node, upstreamProxyUrl = 'http://127.0.0.1:7890', timeoutMs = 3800) {
+  const t0 = Date.now();
+  const host = node?.ip || node?.server;
+  const port = Number(node?.port) || 443;
+  if (!host || !port) return { ok: false, handshakeMs: 0 };
+  const upSpec = parseUpstreamSpec(upstreamProxyUrl);
+  let sock = null;
+  try {
+    const opened = await openTunnelSocket(host, port, upSpec, timeoutMs);
+    sock = opened.sock;
+    return await new Promise((resolve) => {
+      let doneFlag = false;
+      const finish = (ok) => {
+        if (doneFlag) return;
+        doneFlag = true;
+        clearTimeout(timer);
+        try { sock.destroy(); } catch {}
+        resolve({ ok, handshakeMs: Math.max(1, Date.now() - t0) });
+      };
+      const remain = Math.max(1200, timeoutMs - (Date.now() - t0));
+      const timer = setTimeout(() => finish(false), remain);
+      sock.on('error', () => finish(false));
+      sock.on('end', () => finish(false));
+      sock.on('data', (d) => {
+        // SoftEther 回复：2 字节长度 + 0x40 (P_CONTROL_HARD_RESET_SERVER_V2)
+        if (d.length >= 14 && (d[2] & 0xf8) === 0x40) finish(true);
+        else finish(false);
+      });
+      const sid = crypto.randomBytes(8);
+      const pkt = Buffer.concat([
+        Buffer.from([0x00, 0x0e, 0x38]),
+        sid,
+        Buffer.from([0x00, 0x00, 0x00, 0x00, 0x00])
+      ]);
+      // 发送两份相同首包（32 字节），同时兼容老版 SoftEther v4 与新版 SoftEther v5
+      sock.write(Buffer.concat([pkt, pkt]));
+    });
+  } catch {
+    try { sock?.destroy(); } catch {}
+    return { ok: false, handshakeMs: Math.max(1, Date.now() - t0) };
+  }
+}
+
+async function probeVpnGateTcpBatch(nodes, upstreamProxyUrl = 'http://127.0.0.1:7890', concurrency = 24, timeoutMs = 3800) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  return runPool(nodes, concurrency, async (n) => {
+    const r = await probeVpnGateTcpHandshake(n, upstreamProxyUrl, timeoutMs);
+    return { ...n, handshakeOk: r.ok, handshakeMs: r.handshakeMs };
+  });
+}
+
+// 本地透明 HTTP CONNECT 垫片：转发 Mihomo 到前置代理（或直连），并把 Mihomo 发出的 16 字节 OpenVPN TCP 首包补成 2x（32 字节），
+// 彻底解决 SoftEther VPN Gate 服务器等待 >=19 字节协议识别导致 Mihomo 握手死锁超时的问题！
+function createSoftEtherOvpnShim(upstreamProxyUrl = 'http://127.0.0.1:7890', preferredPort = 19091) {
+  const upSpec = parseUpstreamSpec(upstreamProxyUrl);
+  const sockets = new Set();
+
+  const server = net.createServer((clientSock) => {
+    sockets.add(clientSock);
+    let headerBuf = Buffer.alloc(0);
+    let connected = false;
+    let upSock = null;
+    let firstPayloadChecked = false;
+
+    const cleanup = () => {
+      sockets.delete(clientSock);
+      if (upSock) sockets.delete(upSock);
+      try { clientSock.destroy(); } catch {}
+      try { upSock?.destroy(); } catch {}
+    };
+
+    clientSock.on('error', cleanup);
+    clientSock.on('close', () => {
+      sockets.delete(clientSock);
+      try { upSock?.destroy(); } catch {}
+    });
+
+    const forwardFromClient = (data) => {
+      if (!upSock || upSock.destroyed) return;
+      if (!firstPayloadChecked && data.length > 0) {
+        firstPayloadChecked = true;
+        // OpenVPN TCP P_CONTROL_HARD_RESET_CLIENT_V2: 0x00 0x0e 0x38 <8B sid> 0x00 <4B pid> (16 bytes)
+        if (data.length === 16 && data[0] === 0x00 && data[1] === 0x0e && (data[2] & 0xf8) === 0x38) {
+          upSock.write(Buffer.concat([data, data]));
+          return;
+        }
+      }
+      upSock.write(data);
+    };
+
+    clientSock.on('data', (chunk) => {
+      if (!connected) {
+        headerBuf = Buffer.concat([headerBuf, chunk]);
+        const idx = headerBuf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        const headStr = headerBuf.slice(0, idx).toString('latin1');
+        const rest = headerBuf.slice(idx + 4);
+        const m = headStr.match(/^CONNECT\s+([^\s:]+):(\d+)\s+HTTP\/1\.[01]/i);
+        if (!m) {
+          clientSock.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+          return;
+        }
+        openTunnelSocket(m[1], Number(m[2]), upSpec, 8000)
+          .then(({ sock, leftover }) => {
+            if (clientSock.destroyed) {
+              try { sock.destroy(); } catch {}
+              return;
+            }
+            upSock = sock;
+            sockets.add(upSock);
+            connected = true;
+            clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+            if (leftover && leftover.length > 0) clientSock.write(leftover);
+            if (rest.length > 0) forwardFromClient(rest);
+            upSock.on('data', (uChunk) => {
+              if (!clientSock.destroyed) clientSock.write(uChunk);
+            });
+            upSock.on('end', () => { try { clientSock.end(); } catch {} });
+            upSock.on('error', cleanup);
+            upSock.on('close', () => sockets.delete(upSock));
+          })
+          .catch(() => {
+            try { clientSock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch {}
+          });
+        return;
+      }
+      forwardFromClient(chunk);
+    });
+
+    clientSock.on('end', () => { try { upSock?.end(); } catch {} });
+  });
+
+  const closeAll = () => {
+    for (const s of sockets) {
+      try { s.destroy(); } catch {}
+    }
+    sockets.clear();
+    try { server.close(); } catch {}
+  };
+
+  return new Promise((resolve, reject) => {
+    const tryListen = (port) => {
+      server.once('error', (err) => {
+        if (port !== 0 && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+          tryListen(0);
+        } else {
+          reject(err);
+        }
+      });
+      server.listen(port, '127.0.0.1', () => {
+        resolve({ server, port: server.address().port, upstreamProxyUrl, close: closeAll });
+      });
+    };
+    tryListen(preferredPort);
+  });
+}
 
 async function runPool(items, concurrency, fn) {
   const results = new Array(items.length);
@@ -565,6 +839,7 @@ class MihomoRadarManager {
     this.poolFile = path.join(userDataDir, 'radar-pool.json');
     this.activeFile = path.join(userDataDir, 'radar-active.json');
     this.proc = null;
+    this.shim = null;
     this.running = false;
     this.mappings = [];
     this.lastError = '';
@@ -625,11 +900,12 @@ class MihomoRadarManager {
     return this.savePool({ ...this.pool, nodes: nextNodes, stabilityCounts: counts });
   }
 
-  // 固定池排查 + 优胜劣汰更替：符合条件的原样留下（不断积累天数），掉线/拥挤/变脏的自动淘汰并从最新榜单补新家宽
+  // 固定池排查 + 优胜劣汰更替：先做全量并发 OpenVPN 真实握手初筛，只留真正握得通的纯净家宽，掉线/不通/拥挤/变脏自动淘汰并从最新连通榜补位
   async refreshAndReplacePool({
     ses,
     puritySes,
     fetchViaSession,
+    upstreamProxyUrl = '',
     countries = [],
     maxSessions = 15,
     maxRiskScore = 45,
@@ -637,6 +913,7 @@ class MihomoRadarManager {
     targetSize = 8,
     forceRefresh = true
   }) {
+    const upUrl = String(upstreamProxyUrl || this.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890').trim();
     const countryList = Array.isArray(countries) && countries.length > 0 ? countries : Object.keys(MAINSTREAM_COUNTRIES);
     const countrySet = new Set(countryList.map((c) => String(c).toUpperCase()));
     const limitSessions = Math.max(1, Number(maxSessions) || 15);
@@ -661,8 +938,8 @@ class MihomoRadarManager {
     const removedReasons = [];
     const handledIps = new Set();
 
-    // 第一步：逐条排查现有固定池（符合的留下，不符合的淘汰）
-    const existingResults = await runPool(prevNodes, 3, async (old) => {
+    // 第一步：逐条排查现有固定池（先实测 OpenVPN 握手，再复查人数与 XBuding 纯净度；符合的留下，不通或变脏的淘汰）
+    const existingResults = await runPool(prevNodes, 4, async (old) => {
       handledIps.add(old.ip);
       // 直接代理类节点（如付费静态住宅 IP）只复查纯净度，不依赖 VPN Gate 在线表
       if (!old.ovpnBase64 && old.directProxyUrl) {
@@ -680,6 +957,12 @@ class MihomoRadarManager {
         return { keep: false, reason: `${old.countryShort} ${old.ip}（已掉线）` };
       }
 
+      // 真实 OpenVPN TCP 握手探测（过滤掉榜上挂着但实际连不上的死节点）
+      const probe = await probeVpnGateTcpHandshake(live, upUrl, 3800);
+      if (!probe.ok && !old.pinned) {
+        return { keep: false, reason: `${live.countryShort} ${live.ip}（握手不通）` };
+      }
+
       // 实时刷新在线人数、速度和最新证书
       let purity = old.purity || null;
       try {
@@ -687,6 +970,7 @@ class MihomoRadarManager {
       } catch {}
 
       const warnings = [];
+      if (!probe.ok) warnings.push('当前握手超时');
       if (live.sessions > limitSessions) warnings.push(`并发超标(${live.sessions}人)`);
       else if (live.sessions > 5) warnings.push(`并发提醒(${live.sessions}人)`);
       if (purity?.warnings?.length) warnings.push(...purity.warnings);
@@ -695,7 +979,7 @@ class MihomoRadarManager {
       const passRes = !onlyResidential || !purity || purity.isResidential;
       const passRisk = !purity || (purity.riskScore ?? 50) <= maxRiskScore;
       const passTk = !purity || purity.businessFit?.tiktok?.status !== 'bad';
-      const qualified = passSessions && passRes && passRisk && passTk;
+      const qualified = probe.ok && passSessions && passRes && passRisk && passTk;
 
       // 只要合格，或者用户手动锁定了且未掉线，就稳稳留下！
       if (qualified || old.pinned) {
@@ -705,6 +989,8 @@ class MihomoRadarManager {
             ...live,
             id: old.id,
             pinned: Boolean(old.pinned),
+            handshakeOk: probe.ok,
+            handshakeMs: probe.handshakeMs,
             sessionLevel: live.sessions <= 5 ? 'low' : live.sessions <= 15 ? 'mid' : 'high',
             purity,
             warnings,
@@ -715,6 +1001,7 @@ class MihomoRadarManager {
       }
 
       const why = [];
+      if (!probe.ok) why.push('握手不通');
       if (!passSessions) why.push(`并发${live.sessions}人`);
       if (!passRes) why.push('非家宽');
       if (!passRisk) why.push(`风险${purity?.riskScore}分`);
@@ -727,25 +1014,37 @@ class MihomoRadarManager {
       else removedReasons.push(r.reason);
     }
 
-    // 第二步：若留用数量不足目标池大小，从最新低并发列表里自动挑选纯净家宽补位
+    // 第二步：若留用数量不足目标池大小，对所选国家全量 TCP 节点做并发握手初筛（仅 ~6 秒），只挑真实握得通的纯净家宽补位！
     const matchedCountry = liveTcp.filter((n) => countrySet.has(n.countryShort));
     const crowdedCount = matchedCountry.filter((n) => n.sessions > limitSessions).length;
-    const freshPool = matchedCountry
-      .filter((n) => !handledIps.has(n.ip) && n.sessions <= limitSessions)
-      .sort((a, b) => a.sessions - b.sessions || b.speedMbps - a.speedMbps || b.score - a.score);
+    const rawCandidates = matchedCountry.filter((n) => !handledIps.has(n.ip));
 
     const added = [];
+    let reachableFreshCount = 0;
     const needCount = Math.max(0, desiredCount - kept.length);
-    if (needCount > 0 && freshPool.length > 0) {
-      // 最多抽查 14 条新候选，优先挑出完全合格的补位；若严格合格不够，再兜底补充低风险低并发节点
-      const probeSlice = freshPool.slice(0, Math.min(14, Math.max(needCount * 2 + 2, 8)));
+    if (needCount > 0 && rawCandidates.length > 0) {
+      // 并发 24 路极速握手探测，筛出真正能连上的活节点（彻底杜绝分配死端口！）
+      const probedTcp = await probeVpnGateTcpBatch(rawCandidates, upUrl, 24, 3800);
+      const aliveFresh = probedTcp
+        .filter((n) => n.handshakeOk)
+        .sort((a, b) => {
+          const aLow = a.sessions <= limitSessions ? 0 : a.sessions <= 45 ? 1 : 2;
+          const bLow = b.sessions <= limitSessions ? 0 : b.sessions <= 45 ? 1 : 2;
+          if (aLow !== bLow) return aLow - bLow;
+          return a.sessions - b.sessions || (a.handshakeMs || 9999) - (b.handshakeMs || 9999);
+        });
+      reachableFreshCount = aliveFresh.length;
+
+      // 对所有已证实握得通的候选（最多 14 条）逐一测 XBuding 纯净度
+      const probeSlice = aliveFresh.slice(0, Math.min(14, Math.max(needCount * 2 + 2, 8)));
       const probed = await runPool(probeSlice, 3, async (node) => {
         let purity = null;
         try {
           purity = await checkIpPurity({ ip: node.ip, ses: puritySes || ses, fetchViaSession });
         } catch {}
         const warnings = [];
-        if (node.sessions > 5) warnings.push(`并发提醒(${node.sessions}人)`);
+        if (node.sessions > limitSessions) warnings.push(`并发提醒(${node.sessions}人)`);
+        else if (node.sessions > 5) warnings.push(`并发提醒(${node.sessions}人)`);
         if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
         const isRes = !purity || purity.isResidential;
@@ -760,13 +1059,14 @@ class MihomoRadarManager {
           warnings,
           recommended,
           poolStatus: 'added',
-          _passSoft: Boolean(node.sessions <= limitSessions && (!onlyResidential || isRes) && (purity?.riskScore ?? 50) <= Math.max(maxRiskScore, 50))
+          _passSoft: Boolean((!onlyResidential || isRes) && (purity?.riskScore ?? 50) <= Math.max(maxRiskScore, 60))
         };
       });
 
       const strictGood = probed.filter((n) => n.recommended);
       const softGood = probed.filter((n) => !n.recommended && n._passSoft);
-      for (const n of [...strictGood, ...softGood]) {
+      const fallbackAlive = probed.filter((n) => !n.recommended && !n._passSoft);
+      for (const n of [...strictGood, ...softGood, ...fallbackAlive]) {
         if (added.length >= needCount) break;
         const { _passSoft, ...clean } = n;
         added.push(clean);
@@ -904,10 +1204,20 @@ class MihomoRadarManager {
     this.lastError = '';
     this.logs = [];
 
+    // 启动内置 SoftEther OpenVPN 协议兼容垫片（解决 Mihomo 16B 首包与 SoftEther >=19B 协议识别死锁）
+    let dialerProxyUrl = upstreamProxyUrl;
+    try {
+      this.shim = await createSoftEtherOvpnShim(upstreamProxyUrl, 19091);
+      dialerProxyUrl = `http://127.0.0.1:${this.shim.port}`;
+    } catch (e) {
+      this.logs.push(`SoftEther 垫片启动回退: ${e?.message || e}`);
+    }
+
     const exp = exportVpnGateMihomo({
       nodes: ovpnNodes,
       startPort,
       upstreamProxyUrl,
+      dialerProxyUrl,
       outputDir: this.workDir
     });
     if (!exp.ok) {
@@ -962,7 +1272,15 @@ class MihomoRadarManager {
           settled = true;
           this.running = true;
           try {
-            fs.writeFileSync(this.activeFile, JSON.stringify({ mappings: allMappings, configPath: exp.configPath, savedAt: Date.now() }, null, 2), 'utf8');
+            fs.writeFileSync(
+              this.activeFile,
+              JSON.stringify(
+                { mappings: allMappings, configPath: exp.configPath, upstreamProxyUrl, savedAt: Date.now() },
+                null,
+                2
+              ),
+              'utf8'
+            );
           } catch {}
           resolve({ ok: true, mappings: allMappings, dir: exp.dir, status: this.getStatus() });
         }
@@ -970,7 +1288,7 @@ class MihomoRadarManager {
     });
   }
 
-  // 软件重启后自动静默拉起上次运行中的家宽端口，防止重启后 TikTok 等账号被重置回系统代理
+  // 软件重启后自动静默拉起上次运行中的家宽端口（同步启动 SoftEther 垫片），防止重启后 TikTok 等账号被重置回系统代理
   autoRestoreIfNeeded() {
     try {
       if (this.running || !this.isInstalled() || !fs.existsSync(this.activeFile)) return false;
@@ -978,19 +1296,36 @@ class MihomoRadarManager {
       if (!saved?.configPath || !fs.existsSync(saved.configPath) || !Array.isArray(saved.mappings) || saved.mappings.length === 0) {
         return false;
       }
-      const child = spawn(this.binPath, ['-d', this.workDir, '-f', saved.configPath], {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-      this.proc = child;
+      const upUrl = saved.upstreamProxyUrl || this.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890';
       this.mappings = saved.mappings;
       this.running = true;
-      child.on('exit', () => {
-        if (this.proc === child) {
+
+      createSoftEtherOvpnShim(upUrl, 19091)
+        .then((shim) => {
+          this.shim = shim;
+          try {
+            let yaml = fs.readFileSync(saved.configPath, 'utf8');
+            yaml = yaml.replace(
+              /(- name: upstream-clash\r?\n\s+type:\s+\w+\r?\n\s+server:\s+127\.0\.0\.1\r?\n\s+port:\s+)\d+/,
+              `$1${shim.port}`
+            );
+            fs.writeFileSync(saved.configPath, yaml, 'utf8');
+          } catch {}
+          const child = spawn(this.binPath, ['-d', this.workDir, '-f', saved.configPath], {
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'pipe']
+          });
+          this.proc = child;
+          child.on('exit', () => {
+            if (this.proc === child) {
+              this.running = false;
+              this.proc = null;
+            }
+          });
+        })
+        .catch(() => {
           this.running = false;
-          this.proc = null;
-        }
-      });
+        });
       return true;
     } catch {
       return false;
@@ -1010,7 +1345,7 @@ class MihomoRadarManager {
         if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
           await ses.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
         }
-        const trace = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 8000);
+        const trace = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 12000);
         const ip = (trace.body.match(/^ip=(.+)$/m) || [])[1]?.trim() || '';
         const loc = (trace.body.match(/^loc=(.+)$/m) || [])[1]?.trim() || '';
         if (ip) {
@@ -1042,7 +1377,7 @@ class MihomoRadarManager {
       } catch {
         upHint = `${upstreamProxyUrl}（前置代理未联通）`;
       }
-      diagnosis = `全部 ${tested.length} 条家宽隧道真实握手均超时！原因：当前前置代理 ${upHint} 拦截了 OpenVPN 握手。请：① 在 Clash 中切到「日本/新加坡节点 + 全局模式」后点重试；② 或直接在下方「智能订阅/代理联动」粘贴机场订阅链接，用内置 sing-box 秒分独立端口（不走 OpenVPN，立刻可用）。`;
+      diagnosis = `全部 ${tested.length} 条家宽隧道真实握手均超时！当前前置代理 ${upHint}。原因：这批志愿家宽节点此刻已掉线或端口不可达。请点「一键排查更替并分配」让雷达自动全网实测握手并替换为活节点；或直接在下方「智能订阅/代理联动」粘贴机场订阅或付费静态家宽立刻使用。`;
     } else if (verifiedMappings.length > 0) {
       try {
         if (fs.existsSync(this.activeFile)) {
@@ -1061,6 +1396,12 @@ class MihomoRadarManager {
         this.proc.kill();
       } catch {}
       this.proc = null;
+    }
+    if (this.shim) {
+      try {
+        this.shim.close();
+      } catch {}
+      this.shim = null;
     }
     this.running = false;
     if (clearSaved) {
@@ -1087,5 +1428,8 @@ module.exports = {
   importLocalOvpnFolder,
   syncRemoteRadarSpace,
   extractNodesFromRemoteText,
+  probeVpnGateTcpHandshake,
+  probeVpnGateTcpBatch,
+  createSoftEtherOvpnShim,
   MihomoRadarManager
 };
