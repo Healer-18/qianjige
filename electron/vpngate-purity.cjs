@@ -84,8 +84,19 @@ function normalizePurityReport(raw) {
       delta: f.delta || 0
     })),
     warnings,
-    detailUrl: `https://ip.xbuding.com/?ip=${encodeURIComponent(rep.ip)}`
+    detailUrl: `https://ip.xbuding.com/ip/${encodeURIComponent(rep.ip)}`
   };
+}
+
+// 严格“推荐”门槛：低并发 + 真家宽 + 低风险分 + 无滥用/无代理/无VPN/无Tor/非机房 + TikTok 明确为推荐(good)
+function isStrictlyRecommended({ sessions = 0, limitSessions = 15, purity = null, maxRiskScore = 45, sessionsKnown = true }) {
+  if (!purity || !purity.ok || !purity.isResidential) return false;
+  if (sessionsKnown && Number(sessions) > Number(limitSessions)) return false;
+  if ((purity.riskScore ?? 99) > Number(maxRiskScore)) return false;
+  const f = purity.flags || {};
+  if (f.isAbuser || f.isVpn || f.isProxy || f.isTor || f.isDatacenter) return false;
+  if (purity.businessFit?.tiktok?.status !== 'good') return false;
+  return true;
 }
 
 async function checkIpPurity({ ip, ses, fetchViaSession, forceRefresh = false }) {
@@ -248,13 +259,12 @@ async function scanVpnGateNodes({
     else if (node.sessions > 5) warnings.push(`并发提醒(${node.sessions}人在线)`);
     if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
-    const recommended = Boolean(
-      node.sessions <= limitSessions &&
-      purity &&
-      purity.isResidential &&
-      purity.riskScore <= maxRiskScore &&
-      purity.businessFit?.tiktok?.status !== 'bad'
-    );
+    const recommended = isStrictlyRecommended({
+      sessions: node.sessions,
+      limitSessions,
+      purity,
+      maxRiskScore
+    });
 
     return {
       ...node,
@@ -449,6 +459,7 @@ function exportVpnGateMihomo({ nodes, startPort = 10801, upstreamProxyUrl = 'htt
 
 module.exports = {
   checkIpPurity,
+  isStrictlyRecommended,
   scanVpnGateNodes,
   exportVpnGateMihomo,
   parseVpnGateCsv,

@@ -476,6 +476,7 @@ export const ProxyPoolView: React.FC<Props> = ({
         }}
         onNotify={onNotify}
         externalInspectIp={inspectIp}
+        singboxSyncKey={`${sbStatus?.running ? 'on' : 'off'}-${sbStatus?.mappings?.length || 0}`}
       />
 
       <div style={{ display: 'grid', gridTemplateColumns: '1.05fr 1.15fr', gap: 14, alignItems: 'start' }}>

@@ -293,6 +293,8 @@ export interface VpnGateNodeItem {
   poolStatus?: 'kept' | 'added';
   handshakeOk?: boolean;
   handshakeMs?: number;
+  jumpCountry?: string;
+  jumpLabel?: string;
   sessionLevel: 'low' | 'mid' | 'high';
   purity: IpPurityReport | null;
   purityError?: string;
@@ -349,6 +351,8 @@ export interface RadarMapping {
   verifiedCountry?: string;
   latencyMs?: number | null;
   verifyError?: string;
+  jumpCountry?: string;
+  jumpLabel?: string;
 }
 
 export interface RadarConfig {
@@ -376,6 +380,8 @@ export interface MihomoRadarStatus {
   logs: string[];
   config: RadarConfig;
   pool?: VpnGateScanResult;
+  geoJumps?: Record<string, { countryCode: string; label: string; localPort: number; proxyUrl: string }>;
+  geoJumpCountries?: string[];
 }
 
 export interface SingBoxMapping {

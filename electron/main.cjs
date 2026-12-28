@@ -1147,12 +1147,52 @@ function registerIpcHandlers() {
     }
   };
 
-  ipcMain.handle('radar:getStatus', () => mihomoRadarManager?.getStatus() || null);
+  const getRadarGeoUpstreams = () => singboxManager?.getGeoUpstreams?.() || { map: {}, countries: [] };
+
+  const getRadarStatusWithGeo = () => {
+    const base = mihomoRadarManager?.getStatus?.();
+    if (!base) return null;
+    const geo = getRadarGeoUpstreams();
+    return { ...base, geoJumps: geo.map, geoJumpCountries: geo.countries };
+  };
+
+  // 获取用于拉取 VPN Gate 榜单的会话：若内置 sing-box 有活跳板且外部前置端口未开，自动无缝切到内置 sing-box 跳板
+  const getRadarFetchSession = async (upstreamProxyUrl, partitionName) => {
+    const geo = getRadarGeoUpstreams();
+    let chosenProxy = String(upstreamProxyUrl || '').trim();
+    if (chosenProxy && !/^(system|direct)/i.test(chosenProxy)) {
+      try {
+        const u = new URL(/^[a-zA-Z0-9]+:\/\//.test(chosenProxy) ? chosenProxy : `http://${chosenProxy}`);
+        if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+          const alive = await checkTcpPort('127.0.0.1', Number(u.port) || 7890, 350);
+          if (!alive && geo.countries.length > 0) {
+            const pick = geo.map.JP || geo.map.SG || geo.map.US || geo.map[geo.countries[0]];
+            if (pick?.proxyUrl) chosenProxy = pick.proxyUrl;
+          }
+        }
+      } catch {}
+    } else if (geo.countries.length > 0) {
+      const pick = geo.map.JP || geo.map.SG || geo.map.US || geo.map[geo.countries[0]];
+      if (pick?.proxyUrl) chosenProxy = pick.proxyUrl;
+    }
+
+    if (!chosenProxy || /^(system|direct)/i.test(chosenProxy)) {
+      return { fetchSes: session.defaultSession, effectiveUpstream: chosenProxy || 'http://127.0.0.1:7890', geo };
+    }
+    const fetchSes = session.fromPartition(partitionName);
+    const parsed = parseProxyInput(chosenProxy);
+    if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+      await fetchSes.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+    }
+    return { fetchSes, effectiveUpstream: chosenProxy, geo };
+  };
+
+  ipcMain.handle('radar:getStatus', () => getRadarStatusWithGeo());
 
   ipcMain.handle('radar:saveConfig', (_e, patch = {}) => {
     const cfg = mihomoRadarManager.saveConfig(patch);
     applyPatrolSchedule();
-    return { ok: true, config: cfg, status: mihomoRadarManager.getStatus() };
+    return { ok: true, config: cfg, status: getRadarStatusWithGeo() };
   });
 
   ipcMain.handle('radar:pickOvpnDir', async () => {
@@ -1252,13 +1292,19 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('radar:startMihomo', async (_e, { nodes, startPort, upstreamProxyUrl } = {}) => {
+    const geo = getRadarGeoUpstreams();
     const up = upstreamProxyUrl || 'http://127.0.0.1:7890';
     mihomoRadarManager.saveConfig({
       startPort: startPort || 10801,
       upstreamProxyUrl: up
     });
-    const res = await mihomoRadarManager.startWithNodes({ nodes, startPort, upstreamProxyUrl: up });
-    if (!res.ok) return res;
+    const res = await mihomoRadarManager.startWithNodes({
+      nodes,
+      startPort,
+      upstreamProxyUrl: up,
+      geoUpstreams: geo
+    });
+    if (!res.ok) return { ...res, status: getRadarStatusWithGeo() };
     applyPatrolSchedule();
     // 立即对每个本地端口做真实端到端出口连通实测，绝不分配死端口
     const check = await mihomoRadarManager.verifyActiveMappings({
@@ -1272,7 +1318,7 @@ function registerIpcHandlers() {
       mappings: check.mappings,
       verifiedMappings: check.verifiedMappings,
       diagnosis: check.diagnosis,
-      status: mihomoRadarManager.getStatus()
+      status: getRadarStatusWithGeo()
     };
   });
 
@@ -1284,34 +1330,31 @@ function registerIpcHandlers() {
       fetchViaSession,
       upstreamProxyUrl: up
     });
-    return { ok: true, ...check, status: mihomoRadarManager.getStatus() };
+    return { ok: true, ...check, status: getRadarStatusWithGeo() };
   });
 
   ipcMain.handle('radar:stopMihomo', () => {
-    return { ok: true, status: mihomoRadarManager.stop() };
+    mihomoRadarManager.stop();
+    return { ok: true, status: getRadarStatusWithGeo() };
   });
 
   ipcMain.handle('radar:patrolNow', async () => {
-    return runRadarPatrol();
+    const r = await runRadarPatrol();
+    return { ...r, status: getRadarStatusWithGeo() };
   });
 
-  // 固定家宽池：排查现有 IP（符合的留下，不符合的淘汰并自动补新），持久化到 radar-pool.json 切页/重启都不丢
+  // 固定家宽池：按国家就近自动匹配多路跳板实测握手 + 优胜劣汰更替，持久化到 radar-pool.json 切页/重启都不丢
   ipcMain.handle('radar:refreshPool', async (_e, params = {}) => {
     try {
       const { upstreamProxyUrl, countries, maxSessions, maxRiskScore, onlyResidential, targetSize } = params;
-      let fetchSes = session.defaultSession;
-      if (upstreamProxyUrl && String(upstreamProxyUrl).trim() && !/^(system|direct)/i.test(String(upstreamProxyUrl).trim())) {
-        fetchSes = session.fromPartition('temp:radar-refresh');
-        const parsed = parseProxyInput(upstreamProxyUrl);
-        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
-          await fetchSes.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
-        }
-      }
+      const upRaw = upstreamProxyUrl || mihomoRadarManager.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890';
+      const { fetchSes, effectiveUpstream, geo } = await getRadarFetchSession(upRaw, 'temp:radar-refresh');
       return await mihomoRadarManager.refreshAndReplacePool({
         ses: fetchSes,
         puritySes: session.defaultSession,
         fetchViaSession,
-        upstreamProxyUrl: upstreamProxyUrl || mihomoRadarManager.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890',
+        upstreamProxyUrl: effectiveUpstream,
+        geoUpstreams: geo,
         countries,
         maxSessions,
         maxRiskScore,
@@ -2638,8 +2681,16 @@ $s.Save();
 
 app.whenReady().then(() => {
   singboxManager = new SingBoxManager(SINGBOX_BIN_PATH, app.getPath('userData'));
+  const sbRestored = singboxManager.autoRestoreIfNeeded();
   mihomoRadarManager = new MihomoRadarManager(MIHOMO_BIN_PATH, app.getPath('userData'));
-  mihomoRadarManager.autoRestoreIfNeeded();
+  if (sbRestored) {
+    // 先等内置 sing-box 多国跳板端口（45001+）就绪，再静默恢复家宽多端口隧道
+    setTimeout(() => {
+      try { mihomoRadarManager?.autoRestoreIfNeeded(); } catch {}
+    }, 1100);
+  } else {
+    mihomoRadarManager.autoRestoreIfNeeded();
+  }
   chromeDockManager = new ChromeDockManager(app.getPath('userData'), parseProxyInput, PROJECT_ROOT);
   mcpServer = new LocalMcpServer(app.getPath('userData'), {
     listAccounts: async () => {
@@ -2686,7 +2737,7 @@ app.on('before-quit', () => {
     chromeDockManager?.dispose();
   } catch {}
   try {
-    singboxManager?.stop();
+    singboxManager?.dispose();
   } catch {}
   try {
     mihomoRadarManager?.dispose();

@@ -13,10 +13,64 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const {
   checkIpPurity,
+  isStrictlyRecommended,
   exportVpnGateMihomo,
   parseVpnGateCsv,
   parseOvpnConfig
 } = require('./vpngate-purity.cjs');
+
+// 按目标家宽国家，从内置 sing-box 的多国节点中就近自动配对跳板（美走美、日韩走日、欧走欧/新，彻底摆脱外部 Clash 单节点限制）
+const GEO_JUMP_PRIORITY = {
+  JP: ['JP', 'KR', 'TW', 'HK', 'SG'],
+  KR: ['KR', 'JP', 'TW', 'HK', 'SG'],
+  TW: ['TW', 'HK', 'JP', 'SG'],
+  HK: ['HK', 'TW', 'SG', 'JP'],
+  US: ['US', 'CA', 'JP', 'SG'],
+  CA: ['CA', 'US', 'JP', 'SG'],
+  MX: ['US', 'CA', 'JP', 'SG'],
+  CO: ['US', 'CA', 'JP', 'SG'],
+  GB: ['GB', 'DE', 'NL', 'FR', 'SG', 'HK', 'US'],
+  DE: ['DE', 'NL', 'GB', 'FR', 'SG', 'HK', 'US'],
+  FR: ['FR', 'DE', 'GB', 'NL', 'SG', 'HK', 'US'],
+  NL: ['NL', 'DE', 'GB', 'FR', 'SG', 'HK', 'US'],
+  SG: ['SG', 'HK', 'JP', 'TW'],
+  AU: ['AU', 'SG', 'HK', 'JP', 'US']
+};
+
+function resolveGeoJump(targetCountry, geoUpstreams = null, fallbackUpstreamUrl = 'http://127.0.0.1:7890') {
+  const cc = String(targetCountry || '').trim().toUpperCase();
+  const map = geoUpstreams?.map || geoUpstreams || {};
+  if (map && typeof map === 'object') {
+    const order = GEO_JUMP_PRIORITY[cc] || (cc ? [cc, 'JP', 'SG', 'US', 'HK'] : ['JP', 'US', 'SG', 'HK']);
+    for (const cand of order) {
+      const hit = map[cand];
+      if (hit?.proxyUrl) {
+        return {
+          proxyUrl: hit.proxyUrl,
+          jumpCountry: hit.countryCode || cand,
+          jumpLabel: hit.label || `${cand} 跳板`,
+          matchedGeo: true
+        };
+      }
+    }
+    const anyKey = Object.keys(map)[0];
+    if (anyKey && map[anyKey]?.proxyUrl) {
+      const hit = map[anyKey];
+      return {
+        proxyUrl: hit.proxyUrl,
+        jumpCountry: hit.countryCode || anyKey,
+        jumpLabel: hit.label || `${anyKey} 跳板`,
+        matchedGeo: true
+      };
+    }
+  }
+  return {
+    proxyUrl: fallbackUpstreamUrl,
+    jumpCountry: '',
+    jumpLabel: '',
+    matchedGeo: false
+  };
+}
 
 function parseUpstreamSpec(upstreamProxyUrl) {
   const raw = String(upstreamProxyUrl || '').trim();
@@ -176,18 +230,32 @@ async function probeVpnGateTcpHandshake(node, upstreamProxyUrl = 'http://127.0.0
   }
 }
 
-async function probeVpnGateTcpBatch(nodes, upstreamProxyUrl = 'http://127.0.0.1:7890', concurrency = 24, timeoutMs = 3800) {
+async function probeVpnGateTcpBatch(
+  nodes,
+  upstreamProxyUrl = 'http://127.0.0.1:7890',
+  concurrency = 24,
+  timeoutMs = 3800,
+  geoUpstreams = null
+) {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
   return runPool(nodes, concurrency, async (n) => {
-    const r = await probeVpnGateTcpHandshake(n, upstreamProxyUrl, timeoutMs);
-    return { ...n, handshakeOk: r.ok, handshakeMs: r.handshakeMs };
+    const jump = resolveGeoJump(n.countryShort, geoUpstreams, upstreamProxyUrl);
+    const r = await probeVpnGateTcpHandshake(n, jump.proxyUrl, timeoutMs);
+    return {
+      ...n,
+      handshakeOk: r.ok,
+      handshakeMs: r.handshakeMs,
+      jumpCountry: jump.jumpCountry,
+      jumpLabel: jump.jumpLabel
+    };
   });
 }
 
-// 本地透明 HTTP CONNECT 垫片：转发 Mihomo 到前置代理（或直连），并把 Mihomo 发出的 16 字节 OpenVPN TCP 首包补成 2x（32 字节），
-// 彻底解决 SoftEther VPN Gate 服务器等待 >=19 字节协议识别导致 Mihomo 握手死锁超时的问题！
-function createSoftEtherOvpnShim(upstreamProxyUrl = 'http://127.0.0.1:7890', preferredPort = 19091) {
-  const upSpec = parseUpstreamSpec(upstreamProxyUrl);
+// 本地透明 HTTP CONNECT 垫片：支持按目标 IP:Port 自动分流到对应国家的 sing-box 跳板端口（美走美、日韩走日、欧走欧），
+// 并把 Mihomo 发出的 16 字节 OpenVPN TCP 首包补成 2x（32 字节），彻底破除 SoftEther >=19 字节协议识别死锁！
+function createSoftEtherOvpnShim(upstreamProxyUrl = 'http://127.0.0.1:7890', preferredPort = 19091, routeByTarget = {}) {
+  const defaultUpSpec = parseUpstreamSpec(upstreamProxyUrl);
+  const routeMap = routeByTarget && typeof routeByTarget === 'object' ? { ...routeByTarget } : {};
   const sockets = new Set();
 
   const server = net.createServer((clientSock) => {
@@ -235,7 +303,11 @@ function createSoftEtherOvpnShim(upstreamProxyUrl = 'http://127.0.0.1:7890', pre
           clientSock.end('HTTP/1.1 400 Bad Request\r\n\r\n');
           return;
         }
-        openTunnelSocket(m[1], Number(m[2]), upSpec, 8000)
+        const tHost = m[1];
+        const tPort = Number(m[2]);
+        const matchedUpUrl = routeMap[`${tHost}:${tPort}`] || routeMap[tHost] || '';
+        const upSpec = matchedUpUrl ? parseUpstreamSpec(matchedUpUrl) : defaultUpSpec;
+        openTunnelSocket(tHost, tPort, upSpec, 8000)
           .then(({ sock, leftover }) => {
             if (clientSock.destroyed) {
               try { sock.destroy(); } catch {}
@@ -283,7 +355,7 @@ function createSoftEtherOvpnShim(upstreamProxyUrl = 'http://127.0.0.1:7890', pre
         }
       });
       server.listen(port, '127.0.0.1', () => {
-        resolve({ server, port: server.address().port, upstreamProxyUrl, close: closeAll });
+        resolve({ server, port: server.address().port, upstreamProxyUrl, routeMap, close: closeAll });
       });
     };
     tryListen(preferredPort);
@@ -599,13 +671,13 @@ async function importLocalOvpnFolder({
     }
     if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
-    const recommended = Boolean(
-      (!node.sessionsKnown || node.sessions <= maxSessions) &&
-      purity &&
-      purity.isResidential &&
-      purity.riskScore <= maxRiskScore &&
-      purity.businessFit?.tiktok?.status !== 'bad'
-    );
+    const recommended = isStrictlyRecommended({
+      sessions: node.sessions,
+      limitSessions: maxSessions,
+      purity,
+      maxRiskScore,
+      sessionsKnown: Boolean(node.sessionsKnown)
+    });
 
     const { _priority, ...clean } = node;
     return { ...clean, sessionLevel, purity, purityError, warnings, recommended };
@@ -803,10 +875,9 @@ async function syncRemoteRadarSpace({
     else if (node.sessions > 5) warnings.push(`并发提醒(${node.sessions}人)`);
     if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
-    const recommended = Boolean(
-      node.sessions <= limitSessions &&
-      (!isIp || (purity && purity.isResidential && purity.riskScore <= maxRiskScore && purity.businessFit?.tiktok?.status !== 'bad'))
-    );
+    const recommended = isIp
+      ? isStrictlyRecommended({ sessions: node.sessions, limitSessions, purity, maxRiskScore })
+      : Boolean(node.sessions <= limitSessions);
     return { ...node, sessionLevel, purity, purityError, warnings, recommended };
   });
 
@@ -900,12 +971,13 @@ class MihomoRadarManager {
     return this.savePool({ ...this.pool, nodes: nextNodes, stabilityCounts: counts });
   }
 
-  // 固定池排查 + 优胜劣汰更替：先做全量并发 OpenVPN 真实握手初筛，只留真正握得通的纯净家宽，掉线/不通/拥挤/变脏自动淘汰并从最新连通榜补位
+  // 固定池排查 + 优胜劣汰更替：先按国家自动匹配跳板并发实测 OpenVPN 握手，只留真正握得通的纯净家宽，掉线/不通/拥挤/变脏/有滥用记录自动淘汰并从最新连通榜补位
   async refreshAndReplacePool({
     ses,
     puritySes,
     fetchViaSession,
     upstreamProxyUrl = '',
+    geoUpstreams = null,
     countries = [],
     maxSessions = 15,
     maxRiskScore = 45,
@@ -938,7 +1010,7 @@ class MihomoRadarManager {
     const removedReasons = [];
     const handledIps = new Set();
 
-    // 第一步：逐条排查现有固定池（先实测 OpenVPN 握手，再复查人数与 XBuding 纯净度；符合的留下，不通或变脏的淘汰）
+    // 第一步：逐条排查现有固定池（按国家匹配跳板实测握手，再复查人数与 XBuding 纯净度；符合的留下，不通或变脏的淘汰）
     const existingResults = await runPool(prevNodes, 4, async (old) => {
       handledIps.add(old.ip);
       // 直接代理类节点（如付费静态住宅 IP）只复查纯净度，不依赖 VPN Gate 在线表
@@ -957,8 +1029,9 @@ class MihomoRadarManager {
         return { keep: false, reason: `${old.countryShort} ${old.ip}（已掉线）` };
       }
 
-      // 真实 OpenVPN TCP 握手探测（过滤掉榜上挂着但实际连不上的死节点）
-      const probe = await probeVpnGateTcpHandshake(live, upUrl, 3800);
+      // 按目标国家就近匹配跳板，做真实 OpenVPN TCP 握手探测
+      const jump = resolveGeoJump(live.countryShort, geoUpstreams, upUrl);
+      const probe = await probeVpnGateTcpHandshake(live, jump.proxyUrl, 3800);
       if (!probe.ok && !old.pinned) {
         return { keep: false, reason: `${live.countryShort} ${live.ip}（握手不通）` };
       }
@@ -975,11 +1048,17 @@ class MihomoRadarManager {
       else if (live.sessions > 5) warnings.push(`并发提醒(${live.sessions}人)`);
       if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
+      const strictlyRec = probe.ok && isStrictlyRecommended({
+        sessions: live.sessions,
+        limitSessions,
+        purity,
+        maxRiskScore
+      });
       const passSessions = live.sessions <= limitSessions;
       const passRes = !onlyResidential || !purity || purity.isResidential;
       const passRisk = !purity || (purity.riskScore ?? 50) <= maxRiskScore;
-      const passTk = !purity || purity.businessFit?.tiktok?.status !== 'bad';
-      const qualified = probe.ok && passSessions && passRes && passRisk && passTk;
+      const passClean = !purity || (!purity.flags?.isAbuser && purity.businessFit?.tiktok?.status !== 'bad');
+      const qualified = probe.ok && passSessions && passRes && passRisk && passClean;
 
       // 只要合格，或者用户手动锁定了且未掉线，就稳稳留下！
       if (qualified || old.pinned) {
@@ -991,10 +1070,12 @@ class MihomoRadarManager {
             pinned: Boolean(old.pinned),
             handshakeOk: probe.ok,
             handshakeMs: probe.handshakeMs,
+            jumpCountry: jump.jumpCountry,
+            jumpLabel: jump.jumpLabel,
             sessionLevel: live.sessions <= 5 ? 'low' : live.sessions <= 15 ? 'mid' : 'high',
             purity,
             warnings,
-            recommended: qualified,
+            recommended: strictlyRec,
             poolStatus: 'kept'
           }
         };
@@ -1005,7 +1086,8 @@ class MihomoRadarManager {
       if (!passSessions) why.push(`并发${live.sessions}人`);
       if (!passRes) why.push('非家宽');
       if (!passRisk) why.push(`风险${purity?.riskScore}分`);
-      if (!passTk) why.push('TK慎用');
+      if (purity?.flags?.isAbuser) why.push('有滥用记录');
+      if (purity?.businessFit?.tiktok?.status === 'bad') why.push('TK慎用');
       return { keep: false, reason: `${live.countryShort} ${live.ip}（${why.join('/')}）` };
     });
 
@@ -1014,17 +1096,16 @@ class MihomoRadarManager {
       else removedReasons.push(r.reason);
     }
 
-    // 第二步：若留用数量不足目标池大小，对所选国家全量 TCP 节点做并发握手初筛（仅 ~6 秒），只挑真实握得通的纯净家宽补位！
+    // 第二步：若留用数量不足目标池大小，按国家就近匹配跳板对全量 TCP 节点做并发握手初筛（仅 ~6 秒），只挑真实握得通的纯净家宽补位！
     const matchedCountry = liveTcp.filter((n) => countrySet.has(n.countryShort));
     const crowdedCount = matchedCountry.filter((n) => n.sessions > limitSessions).length;
     const rawCandidates = matchedCountry.filter((n) => !handledIps.has(n.ip));
 
     const added = [];
-    let reachableFreshCount = 0;
     const needCount = Math.max(0, desiredCount - kept.length);
     if (needCount > 0 && rawCandidates.length > 0) {
-      // 并发 24 路极速握手探测，筛出真正能连上的活节点（彻底杜绝分配死端口！）
-      const probedTcp = await probeVpnGateTcpBatch(rawCandidates, upUrl, 24, 3800);
+      // 并发 24 路极速握手探测（自动按国家走就近 sing-box 跳板），筛出真正能连上的活节点
+      const probedTcp = await probeVpnGateTcpBatch(rawCandidates, upUrl, 24, 3800, geoUpstreams);
       const aliveFresh = probedTcp
         .filter((n) => n.handshakeOk)
         .sort((a, b) => {
@@ -1033,7 +1114,6 @@ class MihomoRadarManager {
           if (aLow !== bLow) return aLow - bLow;
           return a.sessions - b.sessions || (a.handshakeMs || 9999) - (b.handshakeMs || 9999);
         });
-      reachableFreshCount = aliveFresh.length;
 
       // 对所有已证实握得通的候选（最多 14 条）逐一测 XBuding 纯净度
       const probeSlice = aliveFresh.slice(0, Math.min(14, Math.max(needCount * 2 + 2, 8)));
@@ -1048,9 +1128,12 @@ class MihomoRadarManager {
         if (purity?.warnings?.length) warnings.push(...purity.warnings);
 
         const isRes = !purity || purity.isResidential;
-        const passRisk = !purity || (purity.riskScore ?? 50) <= maxRiskScore;
-        const passTk = !purity || purity.businessFit?.tiktok?.status !== 'bad';
-        const recommended = Boolean(node.sessions <= limitSessions && isRes && passRisk && passTk);
+        const recommended = isStrictlyRecommended({
+          sessions: node.sessions,
+          limitSessions,
+          purity,
+          maxRiskScore
+        });
         return {
           ...node,
           pinned: false,
@@ -1059,7 +1142,12 @@ class MihomoRadarManager {
           warnings,
           recommended,
           poolStatus: 'added',
-          _passSoft: Boolean((!onlyResidential || isRes) && (purity?.riskScore ?? 50) <= Math.max(maxRiskScore, 60))
+          _passSoft: Boolean(
+            (!onlyResidential || isRes) &&
+            !purity?.flags?.isAbuser &&
+            purity?.businessFit?.tiktok?.status !== 'bad' &&
+            (purity?.riskScore ?? 50) <= Math.max(maxRiskScore, 55)
+          )
         };
       });
 
@@ -1168,7 +1256,7 @@ class MihomoRadarManager {
     };
   }
 
-  async startWithNodes({ nodes = [], startPort = 10801, upstreamProxyUrl = 'http://127.0.0.1:7890' }) {
+  async startWithNodes({ nodes = [], startPort = 10801, upstreamProxyUrl = 'http://127.0.0.1:7890', geoUpstreams = null }) {
     const ovpnNodes = nodes.filter((n) => n && n.ovpnBase64);
     const directNodes = nodes.filter((n) => n && !n.ovpnBase64 && n.directProxyUrl);
 
@@ -1204,10 +1292,24 @@ class MihomoRadarManager {
     this.lastError = '';
     this.logs = [];
 
-    // 启动内置 SoftEther OpenVPN 协议兼容垫片（解决 Mihomo 16B 首包与 SoftEther >=19B 协议识别死锁）
+    // 为每条 OpenVPN 节点按国家自动配对最近的 sing-box 跳板（美走美、日韩走日、欧走欧/新；未开 sing-box 时回退到 upstreamProxyUrl）
+    const routeByTarget = {};
+    const jumpMetaByIp = new Map();
+    for (const n of ovpnNodes) {
+      const ov = parseOvpnConfig(n.ovpnBase64);
+      if (!ov || !ov.server) continue;
+      const jump = resolveGeoJump(n.countryShort, geoUpstreams, upstreamProxyUrl);
+      if (jump.matchedGeo && jump.proxyUrl) {
+        routeByTarget[`${ov.server}:${ov.port}`] = jump.proxyUrl;
+        routeByTarget[ov.server] = jump.proxyUrl;
+      }
+      jumpMetaByIp.set(n.ip, jump);
+    }
+
+    // 启动内置 SoftEther 协议垫片 + 多国跳板智能分流
     let dialerProxyUrl = upstreamProxyUrl;
     try {
-      this.shim = await createSoftEtherOvpnShim(upstreamProxyUrl, 19091);
+      this.shim = await createSoftEtherOvpnShim(upstreamProxyUrl, 19091, routeByTarget);
       dialerProxyUrl = `http://127.0.0.1:${this.shim.port}`;
     } catch (e) {
       this.logs.push(`SoftEther 垫片启动回退: ${e?.message || e}`);
@@ -1225,7 +1327,13 @@ class MihomoRadarManager {
       return { ok: false, error: this.lastError, status: this.getStatus() };
     }
 
-    const allMappings = [...exp.mappings, ...directMappings];
+    const enrichedExpMappings = exp.mappings.map((m) => {
+      const jm = jumpMetaByIp.get(m.exitIp);
+      return jm?.matchedGeo
+        ? { ...m, jumpCountry: jm.jumpCountry, jumpLabel: jm.jumpLabel }
+        : m;
+    });
+    const allMappings = [...enrichedExpMappings, ...directMappings];
 
     return new Promise((resolve) => {
       const child = spawn(this.binPath, ['-d', this.workDir, '-f', exp.configPath], {
@@ -1275,7 +1383,7 @@ class MihomoRadarManager {
             fs.writeFileSync(
               this.activeFile,
               JSON.stringify(
-                { mappings: allMappings, configPath: exp.configPath, upstreamProxyUrl, savedAt: Date.now() },
+                { mappings: allMappings, configPath: exp.configPath, upstreamProxyUrl, routeByTarget, savedAt: Date.now() },
                 null,
                 2
               ),
@@ -1288,7 +1396,7 @@ class MihomoRadarManager {
     });
   }
 
-  // 软件重启后自动静默拉起上次运行中的家宽端口（同步启动 SoftEther 垫片），防止重启后 TikTok 等账号被重置回系统代理
+  // 软件重启后自动静默拉起上次运行中的家宽端口（同步恢复多国跳板分流表与 SoftEther 垫片），防止重启后账号断网
   autoRestoreIfNeeded() {
     try {
       if (this.running || !this.isInstalled() || !fs.existsSync(this.activeFile)) return false;
@@ -1297,10 +1405,11 @@ class MihomoRadarManager {
         return false;
       }
       const upUrl = saved.upstreamProxyUrl || this.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890';
+      const routeByTarget = saved.routeByTarget || {};
       this.mappings = saved.mappings;
       this.running = true;
 
-      createSoftEtherOvpnShim(upUrl, 19091)
+      createSoftEtherOvpnShim(upUrl, 19091, routeByTarget)
         .then((shim) => {
           this.shim = shim;
           try {
@@ -1428,6 +1537,7 @@ module.exports = {
   importLocalOvpnFolder,
   syncRemoteRadarSpace,
   extractNodesFromRemoteText,
+  resolveGeoJump,
   probeVpnGateTcpHandshake,
   probeVpnGateTcpBatch,
   createSoftEtherOvpnShim,

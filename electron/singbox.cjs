@@ -202,10 +202,44 @@ function uriToOutbound(uri, tag) {
   return null;
 }
 
+function inferCountryCodeFromMapping(m) {
+  const text = `${m?.label || ''} ${m?.region || ''}`;
+  // 过滤机场订阅里常见的流量/到期/官网提示假节点（例如 "剩余流量：120GB" 绝不能误判成英国 GB！）
+  if (/剩余流量|距离下次重置|过期时间|套餐到期|官方网址|官网|最新域名|公告|续费|重置流量/i.test(text)) {
+    return '';
+  }
+  const rawCc = String(m?.countryCode || '').trim().toUpperCase();
+  if (rawCc && rawCc !== 'AUTO' && rawCc !== 'UN' && /^[A-Z]{2}$/.test(rawCc)) {
+    return rawCc === 'UK' ? 'GB' : rawCc;
+  }
+  if (/日本|东京|大阪|埼玉|\bJP\b|Japan|Tokyo|Osaka/i.test(text)) return 'JP';
+  if (/美国|洛杉矶|硅谷|西雅图|圣何塞|纽约|\bUS\b|\bUSA\b|United States|America/i.test(text)) return 'US';
+  if (/香港|\bHK\b|Hong\s?Kong/i.test(text)) return 'HK';
+  if (/新加坡|狮城|\bSG\b|Singapore/i.test(text)) return 'SG';
+  if (/台湾|台北|\bTW\b|Taiwan/i.test(text)) return 'TW';
+  if (/韩国|首尔|\bKR\b|Korea/i.test(text)) return 'KR';
+  if (/英国|伦敦|\bGB\b|\bUK\b|Britain|London/i.test(text)) return 'GB';
+  if (/德国|法兰克福|\bDE\b|Germany/i.test(text)) return 'DE';
+  if (/法国|巴黎|\bFR\b|France/i.test(text)) return 'FR';
+  if (/荷兰|阿姆斯特丹|\bNL\b|Netherlands/i.test(text)) return 'NL';
+  if (/加拿大|多伦多|温哥华|\bCA\b|Canada/i.test(text)) return 'CA';
+  if (/澳洲|澳大利亚|悉尼|\bAU\b|Australia/i.test(text)) return 'AU';
+  return '';
+}
+
+function scoreJumpNodeLabel(label) {
+  const s = String(label || '');
+  let score = 0;
+  if (/IEPL|IPLC|专线|GIA|CN2|BGP/i.test(s)) score += 20;
+  if (/下载专用|x0\.0?1|0\.1x|倍率\s*0|剩余流量|过期|官网|通知|套餐|续费|测试/i.test(s)) score -= 35;
+  return score;
+}
+
 class SingBoxManager {
   constructor(binPath, userDataDir) {
     this.binPath = binPath;
     this.configPath = path.join(userDataDir, 'sing-box-runtime.json');
+    this.activeFile = path.join(userDataDir, 'sing-box-active.json');
     this.proc = null;
     this.running = false;
     this.mappings = [];
@@ -217,18 +251,45 @@ class SingBoxManager {
     return fs.existsSync(this.binPath);
   }
 
+  getGeoUpstreams() {
+    const map = {};
+    const bestScore = {};
+    if (!this.running || !Array.isArray(this.mappings)) {
+      return { map, countries: [] };
+    }
+    for (const m of this.mappings) {
+      if (!m?.localProxyUrl || !m?.localPort) continue;
+      const cc = inferCountryCodeFromMapping(m);
+      if (!cc) continue;
+      const sc = scoreJumpNodeLabel(m.label);
+      if (!map[cc] || sc > bestScore[cc]) {
+        bestScore[cc] = sc;
+        map[cc] = {
+          countryCode: cc,
+          label: m.label || `${cc} 跳板`,
+          localPort: m.localPort,
+          proxyUrl: m.localProxyUrl
+        };
+      }
+    }
+    return { map, countries: Object.keys(map) };
+  }
+
   getStatus() {
+    const geo = this.getGeoUpstreams();
     return {
       installed: this.hasBinary(),
       running: this.running,
       binPath: this.binPath,
       mappings: this.mappings,
+      geoUpstreams: geo.map,
+      geoCountries: geo.countries,
       lastError: this.lastError,
       logs: this.logs.slice(-25)
     };
   }
 
-  stop() {
+  stop(clearSaved = true) {
     if (this.proc) {
       try {
         this.proc.kill();
@@ -237,7 +298,45 @@ class SingBoxManager {
     }
     this.running = false;
     this.mappings = [];
+    if (clearSaved) {
+      try {
+        if (fs.existsSync(this.activeFile)) fs.unlinkSync(this.activeFile);
+      } catch {}
+    }
     return this.getStatus();
+  }
+
+  dispose() {
+    this.stop(false);
+  }
+
+  autoRestoreIfNeeded() {
+    try {
+      if (this.running || !this.hasBinary() || !fs.existsSync(this.activeFile) || !fs.existsSync(this.configPath)) {
+        return false;
+      }
+      const saved = JSON.parse(fs.readFileSync(this.activeFile, 'utf8'));
+      if (!Array.isArray(saved?.mappings) || saved.mappings.length === 0) return false;
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(this.binPath, 0o755); } catch {}
+      }
+      const child = spawn(this.binPath, ['run', '-c', this.configPath], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      this.proc = child;
+      this.mappings = saved.mappings;
+      this.running = true;
+      child.on('exit', () => {
+        if (this.proc === child) {
+          this.running = false;
+          this.proc = null;
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // 把代理节点列表映射成独立本地端口（startPort 递增）并启动 sing-box 内核
@@ -366,6 +465,13 @@ class SingBoxManager {
         if (!settled) {
           settled = true;
           this.running = true;
+          try {
+            fs.writeFileSync(
+              this.activeFile,
+              JSON.stringify({ mappings, configPath: this.configPath, savedAt: Date.now() }, null, 2),
+              'utf8'
+            );
+          } catch {}
           resolve({ ok: true, mappings, status: this.getStatus() });
         }
       }, 900);

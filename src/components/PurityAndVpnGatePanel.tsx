@@ -42,6 +42,7 @@ interface Props {
   onAfterAssignPlatforms?: (targetPlatforms: string[]) => void;
   onNotify: (msg: string) => void;
   externalInspectIp?: string;
+  singboxSyncKey?: string;
 }
 
 // 吸收 Muse 雷达包的 12 个主流跨境国家（含拉美墨西哥 MX / 哥伦比亚 CO）
@@ -70,7 +71,8 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
   onApplyRadarMappings,
   onAfterAssignPlatforms,
   onNotify,
-  externalInspectIp
+  externalInspectIp,
+  singboxSyncKey
 }) => {
   // ===== 内置 Mihomo 雷达状态 & 持久化配置 =====
   const [radarStatus, setRadarStatus] = useState<MihomoRadarStatus | null>(null);
@@ -104,6 +106,13 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
   const [manualIp, setManualIp] = useState('');
   const [manualLoading, setManualLoading] = useState(false);
   const [manualReport, setManualReport] = useState<IpPurityReport | null>(null);
+
+  useEffect(() => {
+    if (!singboxSyncKey) return;
+    window.aihub?.radarGetStatus?.().then((st) => {
+      if (st) setRadarStatus(st);
+    });
+  }, [singboxSyncKey]);
 
   useEffect(() => {
     window.aihub?.radarGetStatus?.().then((st) => {
@@ -221,12 +230,16 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
       setStabFilter('all');
 
       const nodes = res.nodes || [];
-      // 自动挑选纯净低并发且可拉起端口的节点（优先 长期稳定 > 推荐试用 > 低风险可用）
+      // 自动挑选纯净低并发且可拉起端口的节点（严格优先 TK:推荐 + 无滥用记录 + 握手通）
       const launchable = nodes.filter((n) => n.ovpnBase64 || n.directProxyUrl);
       let picks = launchable.filter((n) => n.recommended);
       if (picks.length === 0) {
         picks = launchable.filter(
-          (n) => n.stability !== 'crowded' && (n.purity?.riskScore ?? 99) <= maxRiskScore
+          (n) =>
+            n.stability !== 'crowded' &&
+            !n.purity?.flags?.isAbuser &&
+            n.purity?.businessFit?.tiktok?.status !== 'bad' &&
+            (n.purity?.riskScore ?? 99) <= maxRiskScore
         );
       }
 
@@ -437,7 +450,7 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
       const rep = await window.aihub.checkIpPurity({ ip: ipStr || undefined, forceRefresh: true });
       setManualReport(rep);
       if (rep.ok && rep.ip) {
-        setXbudingUrl(`https://ip.xbuding.com/?ip=${encodeURIComponent(rep.ip)}`);
+        setXbudingUrl(`https://ip.xbuding.com/ip/${encodeURIComponent(rep.ip)}`);
       } else {
         onNotify(rep.error || '纯净度检测失败');
       }
@@ -626,7 +639,44 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
           )}
         </div>
 
-        {/* 红色真实诊断提示（当 OpenVPN 隧道被前置代理拦截时直接告诉用户原因与两步解法） */}
+        {/* 多国智能跳板联动状态条（内置 sing-box 启动后自动按国家就近配对跳板，彻底摆脱外部 Clash 单节点切换影响） */}
+        {(radarStatus?.geoJumpCountries || []).length > 0 ? (
+          <div
+            style={{
+              padding: '6px 10px',
+              borderRadius: 8,
+              background: 'var(--success-soft)',
+              border: '1px solid var(--success)',
+              fontSize: 11.5,
+              color: 'var(--text-primary)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              flexWrap: 'wrap'
+            }}
+          >
+            <Globe size={13} color="var(--success)" />
+            <strong style={{ color: 'var(--success)' }}>多国智能跳板已生效</strong>
+            <span>
+              已自动就近配对 <strong>{(radarStatus?.geoJumpCountries || []).join(' / ')}</strong> 共 {radarStatus?.geoJumpCountries?.length} 国跳板（美走美、日韩走日、欧走欧/新 · 外部 Clash 随便切节点或关闭都不影响千机阁家宽）
+            </span>
+          </div>
+        ) : (
+          <div
+            style={{
+              padding: '5px 9px',
+              borderRadius: 8,
+              background: 'var(--bg-card)',
+              border: '1px dashed var(--border)',
+              fontSize: 11,
+              color: 'var(--text-muted)'
+            }}
+          >
+            💡 当前走单路前置代理（{upstreamProxy}）。在下方「智能订阅」粘贴你的 iKuuu 订阅并启动内置 sing-box 后，雷达将自动按国家就近配对多路跳板（美走美、日韩走日），美/日/韩多国家宽同时稳连、不受外部 Clash 切换影响。
+          </div>
+        )}
+
+        {/* 红色真实诊断提示（当 OpenVPN 隧道实测超时时给出精准原因） */}
         {tunnelDiagnosis && (
           <div
             style={{
@@ -676,7 +726,7 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
                   <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{m.proxyUrl}</span>
                   <span style={{ color: isOk ? 'var(--success)' : isFail ? 'var(--danger)' : 'var(--text-muted)' }}>
                     {isOk
-                      ? `✅ ${m.verifiedCountry || m.countryCode} ${m.verifiedIp || m.exitIp} (${m.latencyMs}ms)`
+                      ? `✅ ${m.verifiedCountry || m.countryCode} ${m.verifiedIp || m.exitIp} (${m.latencyMs}ms)${m.jumpCountry ? ` · 跳板:${m.jumpCountry}` : ''}`
                       : isFail
                         ? `❌ ${m.verifyError || '握手超时'}`
                         : `→ ${m.countryCode} ${m.exitIp}`}
@@ -885,9 +935,9 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
                           {n.handshakeOk && (
                             <span
                               className="latency-tag fast"
-                              title="已通过真实 OpenVPN 握手探测，可直接拉起隧道"
+                              title={n.jumpLabel ? `已通过 ${n.jumpLabel} 实测握手通` : '已通过真实 OpenVPN 握手探测，可直接拉起隧道'}
                             >
-                              ⚡ 握手通{n.handshakeMs ? ` ${n.handshakeMs}ms` : ''}
+                              ⚡ 握手通{n.handshakeMs ? ` ${n.handshakeMs}ms` : ''}{n.jumpCountry ? `·跳板${n.jumpCountry}` : ''}
                             </span>
                           )}
                           {renderStabilityBadge(n)}
@@ -947,7 +997,7 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
                         onClick={() => {
                           setManualIp(n.ip);
                           setManualReport(n.purity);
-                          setXbudingUrl(`https://ip.xbuding.com/?ip=${encodeURIComponent(n.ip)}`);
+                          setXbudingUrl(`https://ip.xbuding.com/ip/${encodeURIComponent(n.ip)}`);
                           setShowAdvanced(true);
                           setShowEmbeddedWeb(true);
                         }}
