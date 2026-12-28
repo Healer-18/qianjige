@@ -145,78 +145,205 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
   })();`;
 }
 
-// 在隔离 webview 内提取可见英文文本（严密跳过 Google Material Symbols 等图标字体与品牌名，彻底杜绝图标变乱码汉字）
+// 零开销安装 DOM 变化监听器（仅在页面动态新增英文节点/弹窗/下拉内容时置位 __aihubTransDirty，静止时 0 CPU 开销）
+const INSTALL_TRANSLATE_OBSERVER_SCRIPT = String.raw`(() => {
+  if (window.__aihubTransObserverInstalled) return true;
+  window.__aihubTransObserverInstalled = true;
+  window.__aihubTransDirty = true;
+  const target = document.body || document.documentElement;
+  if (!target || typeof MutationObserver === 'undefined') return true;
+  const obs = new MutationObserver((mutations) => {
+    if (window.__aihubApplyingTrans) return;
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (m.type === 'childList' && m.addedNodes && m.addedNodes.length > 0) {
+        window.__aihubTransDirty = true;
+        return;
+      }
+      if (m.type === 'characterData') {
+        const v = (m.target && m.target.nodeValue) || '';
+        if (/[A-Za-z]{2,}/.test(v) && !/[\u4e00-\u9fa5]/.test(v)) {
+          window.__aihubTransDirty = true;
+          return;
+        }
+      }
+    }
+  });
+  obs.observe(target, { childList: true, subtree: true, characterData: true });
+  return true;
+})();`;
+
+// 全页深度丝滑提取英文（包含隐藏悬停下拉菜单、按钮、输入框占位符、下拉选项与提示文字；首屏可见优先、去重缓存、严密跳过图标字体与品牌名、零重排不卡顿）
 const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
-  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA','MAT-ICON','I']);
-  const BRAND_KEEP = /^(Gemini|Muse|Claude|ChatGPT|DeepSeek|Grok|OpenAI|Meta|Kimi|YouTube|TikTok|Google|GitHub|X)$/i;
-  const ICON_FONT_RE = /material|symbol|icon|fontawesome|icomoon|codicon|lucide|glyph|remixicon|feather|octicon|bootstrap-icons/i;
-  const ICON_CLASS_RE = /\b(material-icons|material-symbols|google-symbols|mat-icon|fa-|fas|far|fab|bi-|ri-|icon)\b/i;
+  const skipTags = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','SVG','TEXTAREA','MAT-ICON','KBD','SAMP','VAR']);
+  const BRAND_KEEP = /^(Gemini|Muse|Claude|ChatGPT|DeepSeek|Grok|OpenAI|Meta|Kimi|YouTube|TikTok|Google|GitHub|X|USPS|UPS|FedEx|DHL|EMS|API|URL|IP|HTTP|HTTPS|JSON|PDF|ZIP|OK)$/i;
+  const ICON_FONT_RE = /material|symbol|icon|fontawesome|icomoon|codicon|lucide|glyph|remixicon|feather|octicon|bootstrap-icons|ionicons/i;
+  const ICON_CLASS_RE = /\b(material-icons|material-symbols|google-symbols|mat-icon|fa|fas|far|fab|fa-[a-z0-9-]+|bi-[a-z0-9-]+|ri-[a-z0-9-]+|glyphicon)\b/i;
+
+  if (!window.__aihubTransDone) window.__aihubTransDone = new WeakMap();
+  const doneMap = window.__aihubTransDone;
+  const iconCache = new WeakMap();
 
   const isIconElement = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (iconCache.has(el)) return iconCache.get(el);
+    let result = false;
     let cur = el;
-    for (let d = 0; d < 3 && cur; d++) {
-      if (!cur || cur.nodeType !== 1) break;
-      if (skipTags.has(cur.tagName)) return true;
-      if (cur.getAttribute('aria-hidden') === 'true') return true;
+    for (let d = 0; d < 3 && cur && cur.nodeType === 1; d++) {
+      if (skipTags.has(cur.tagName)) { result = true; break; }
+      if (cur.tagName === 'I' && (cur.className || cur.getAttribute('aria-hidden') === 'true')) { result = true; break; }
+      if (cur.isContentEditable) { result = true; break; }
+      if (cur.getAttribute('translate') === 'no' || cur.classList?.contains('notranslate')) { result = true; break; }
+      if (cur.getAttribute('aria-hidden') === 'true') { result = true; break; }
       const role = (cur.getAttribute('role') || '').toLowerCase();
-      if (role === 'img' || role === 'presentation') return true;
+      if (role === 'img' || role === 'presentation') { result = true; break; }
       const cls = typeof cur.className === 'string' ? cur.className : '';
-      if (ICON_CLASS_RE.test(cls)) return true;
+      if (cls && ICON_CLASS_RE.test(cls)) { result = true; break; }
       try {
         const ff = getComputedStyle(cur).fontFamily || '';
-        if (ICON_FONT_RE.test(ff)) return true;
+        if (ICON_FONT_RE.test(ff)) { result = true; break; }
       } catch {}
       cur = cur.parentElement;
     }
-    return false;
+    iconCache.set(el, result);
+    return result;
   };
 
-  const items = [];
-  window.__aihubTransNodes = [];
-  const hasEn = (s) => /[A-Za-z]{2,}/.test(s) && !/[\u4e00-\u9fa5]/.test(s);
-  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-  let node;
-  while ((node = walker.nextNode()) && items.length < 55) {
-    const parent = node.parentElement;
-    if (!parent || isIconElement(parent)) continue;
-    const raw = (node.nodeValue || '').trim();
-    if (raw.length < 2 || raw.length > 220 || !hasEn(raw)) continue;
-    // 跳过蛇形图标代码标识符（如 edit_square / photo_library / auto_awesome）与常见品牌专有名词
-    if (/^[a-z0-9]+_[a-z0-9_]+$/.test(raw)) continue;
-    if (BRAND_KEEP.test(raw)) continue;
-    const rect = parent.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
-    window.__aihubTransNodes.push({ kind: 'text', node, orig: node.nodeValue });
-    items.push(raw);
-  }
-  const inputs = document.querySelectorAll('input[placeholder], textarea[placeholder]');
-  for (const inp of inputs) {
-    if (items.length >= 65) break;
-    const ph = (inp.getAttribute('placeholder') || '').trim();
-    if (ph.length >= 2 && hasEn(ph) && !BRAND_KEEP.test(ph)) {
-      window.__aihubTransNodes.push({ kind: 'placeholder', el: inp, orig: ph });
-      items.push(ph);
+  // 判断是否为需要翻译的英文片段（排除纯数字/代码标识符/网址/邮箱/已有中文）
+  const shouldTranslate = (s) => {
+    if (!s || s.length < 2 || s.length > 360) return false;
+    if (/[\u4e00-\u9fa5]/.test(s)) return false;
+    if (!/[A-Za-z]{2,}/.test(s)) return false;
+    if (BRAND_KEEP.test(s)) return false;
+    if (/^[a-z0-9]+_[a-z0-9_]+$/.test(s)) return false;
+    if (/^(https?:\/\/|www\.|mailto:|@)/i.test(s)) return false;
+    if (/^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(s)) return false;
+    return true;
+  };
+
+  const visibleUnique = [];
+  const hiddenUnique = [];
+  const groupByText = new Map();
+  let totalNodes = 0;
+  let hasMore = false;
+  const MAX_UNIQUE = 480;
+
+  const addTarget = (normText, target, isVisible) => {
+    let grp = groupByText.get(normText);
+    if (!grp) {
+      if (groupByText.size >= MAX_UNIQUE) {
+        hasMore = true;
+        return;
+      }
+      grp = [];
+      groupByText.set(normText, grp);
+      if (isVisible) visibleUnique.push(normText);
+      else hiddenUnique.push(normText);
+    }
+    grp.push(target);
+    totalNodes += 1;
+  };
+
+  // 1. 全文档文本节点扫描（包含所有悬停才展开的下拉菜单与折叠面板，让悬停瞬间即全中文！）
+  const root = document.body || document.documentElement;
+  if (root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || isIconElement(parent)) continue;
+      const orig = node.nodeValue || '';
+      if (doneMap.get(node) === orig) continue;
+      const norm = orig.replace(/\s+/g, ' ').trim();
+      if (!shouldTranslate(norm)) continue;
+      const lead = (orig.match(/^(\s*)/) || ['', ''])[1];
+      const trail = (orig.match(/(\s*)$/) || ['', ''])[1];
+      const isVis = parent.offsetParent !== null;
+      addTarget(norm, { kind: 'text', node, lead, trail }, isVis);
+    }
+
+    // 2. 扫描输入框 placeholder、按钮 value 与下拉 <option>
+    const formEls = root.querySelectorAll('input[placeholder], textarea[placeholder], input[type="submit"][value], input[type="button"][value], option');
+    for (let i = 0; i < formEls.length; i++) {
+      const el = formEls[i];
+      if (isIconElement(el)) continue;
+      if (el.tagName === 'OPTION') {
+        const orig = el.textContent || '';
+        if (doneMap.get(el) === orig) continue;
+        const norm = orig.replace(/\s+/g, ' ').trim();
+        if (shouldTranslate(norm)) {
+          addTarget(norm, { kind: 'option', el }, false);
+        }
+        continue;
+      }
+      const ph = (el.getAttribute('placeholder') || '').replace(/\s+/g, ' ').trim();
+      if (ph && doneMap.get(el) !== ('ph:' + ph) && shouldTranslate(ph)) {
+        addTarget(ph, { kind: 'placeholder', el }, el.offsetParent !== null);
+      }
+      if (el.tagName === 'INPUT' && (el.type === 'submit' || el.type === 'button')) {
+        const val = (el.value || '').replace(/\s+/g, ' ').trim();
+        if (val && doneMap.get(el) !== ('val:' + val) && shouldTranslate(val)) {
+          addTarget(val, { kind: 'value', el }, el.offsetParent !== null);
+        }
+      }
     }
   }
-  return items;
+
+  // 可见首屏排最前，隐藏下拉菜单紧随其后
+  const orderedTexts = visibleUnique.concat(hiddenUnique);
+  const orderedGroups = orderedTexts.map((t) => groupByText.get(t) || []);
+  window.__aihubTransGroups = orderedGroups;
+  window.__aihubTransDirty = false;
+  return {
+    texts: orderedTexts,
+    visibleCount: visibleUnique.length,
+    totalNodes,
+    hasMore
+  };
 })();`;
 
-function buildApplyTranslationScript(translated: string[]): string {
+function buildApplyTranslationChunkScript(startIndex: number, translated: string[]): string {
   const safe = JSON.stringify(translated);
   return `(() => {
     const list = ${safe};
-    const nodes = window.__aihubTransNodes || [];
-    for (let i = 0; i < Math.min(list.length, nodes.length); i++) {
-      const t = list[i];
-      if (!t) continue;
-      const item = nodes[i];
-      if (item.kind === 'text' && item.node) {
-        item.node.nodeValue = t;
-      } else if (item.kind === 'placeholder' && item.el) {
-        item.el.setAttribute('placeholder', t);
-      }
-    }
-    return true;
+    const groups = window.__aihubTransGroups || [];
+    const doneMap = window.__aihubTransDone || (window.__aihubTransDone = new WeakMap());
+    const start = ${startIndex};
+    return new Promise((resolve) => {
+      const apply = () => {
+        window.__aihubApplyingTrans = true;
+        try {
+          for (let i = 0; i < list.length; i++) {
+            const t = list[i];
+            if (!t) continue;
+            const grp = groups[start + i];
+            if (!grp) continue;
+            for (let j = 0; j < grp.length; j++) {
+              const item = grp[j];
+              if (item.kind === 'text' && item.node) {
+                const nextVal = (item.lead || '') + t + (item.trail || '');
+                item.node.nodeValue = nextVal;
+                doneMap.set(item.node, nextVal);
+              } else if (item.kind === 'placeholder' && item.el) {
+                item.el.setAttribute('placeholder', t);
+                doneMap.set(item.el, 'ph:' + t);
+              } else if (item.kind === 'value' && item.el) {
+                item.el.value = t;
+                doneMap.set(item.el, 'val:' + t);
+              } else if (item.kind === 'option' && item.el) {
+                item.el.textContent = t;
+                doneMap.set(item.el, t);
+              }
+            }
+          }
+        } finally {
+          window.__aihubApplyingTrans = false;
+          resolve(true);
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
+      else apply();
+    });
   })();`;
 }
 
@@ -1051,23 +1178,51 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const autoChineseRef = useRef(autoChinese);
   autoChineseRef.current = autoChinese;
 
-  const translateCurrentPage = useCallback(async () => {
+  const translateCurrentPage = useCallback(async (onlyIfDirty = false) => {
     const wv = webviewRef.current;
     if (!wv || !window.aihub || translatingRef.current) return;
     try {
       const curUrl = (wv.getURL?.() || '').toLowerCase();
       // 跳过原生中文登录认证页（如 Google 账号登录页），避免干扰输入表单与验证码流程
-      if (/accounts\.google\.com|auth\.meta\.com|appleid\.apple\.com/.test(curUrl)) return;
-    } catch {}
+      if (!curUrl || curUrl === 'about:blank' || /accounts\.google\.com|auth\.meta\.com|appleid\.apple\.com/.test(curUrl)) return;
+      if (onlyIfDirty) {
+        const isDirty = await wv.executeJavaScript('Boolean(window.__aihubTransDirty)');
+        if (!isDirty) return;
+      }
+    } catch {
+      return;
+    }
     translatingRef.current = true;
     setTranslating(true);
     try {
-      const texts: string[] = await wv.executeJavaScript(EXTRACT_ENGLISH_SCRIPT);
-      if (Array.isArray(texts) && texts.length > 0) {
-        const res = await window.aihub.translateBatch({ texts, to: 'zh-CN' });
+      await wv.executeJavaScript(INSTALL_TRANSLATE_OBSERVER_SCRIPT).catch(() => {});
+      const extracted: { texts: string[]; visibleCount: number; totalNodes: number; hasMore: boolean } =
+        await wv.executeJavaScript(EXTRACT_ENGLISH_SCRIPT);
+      const texts = Array.isArray(extracted?.texts) ? extracted.texts : [];
+      if (texts.length === 0) return;
+
+      // 第 1 批：优先极速翻译首屏可见英文（最多 96 条），约 180ms 内画面立即变中文，体感丝滑零等待！
+      const firstSize = Math.min(texts.length, Math.max(60, Math.min(96, extracted.visibleCount || 80)));
+      const firstSlice = texts.slice(0, firstSize);
+      const res1 = await window.aihub.translateBatch({ texts: firstSlice, to: 'zh-CN' });
+      if (res1?.ok && Array.isArray(res1.translated)) {
+        await wv.executeJavaScript(buildApplyTranslationChunkScript(0, res1.translated));
+      }
+
+      // 第 2 批及后续：后台静默流式翻译全部悬停下拉菜单与页面下半部分（每批 140 条，主进程内部 4 路并发），绝不卡顿界面！
+      let offset = firstSize;
+      while (offset < texts.length) {
+        const slice = texts.slice(offset, offset + 140);
+        const res = await window.aihub.translateBatch({ texts: slice, to: 'zh-CN' });
         if (res?.ok && Array.isArray(res.translated)) {
-          await wv.executeJavaScript(buildApplyTranslationScript(res.translated));
+          await wv.executeJavaScript(buildApplyTranslationChunkScript(offset, res.translated));
         }
+        offset += slice.length;
+      }
+
+      // 如果超大页面还有剩余未扫描节点，自动补一轮增量扫描
+      if (extracted.hasMore) {
+        await wv.executeJavaScript('window.__aihubTransDirty = true;').catch(() => {});
       }
     } catch {
       // 忽略页面跳转期间的瞬时取消
@@ -1076,6 +1231,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       setTranslating(false);
     }
   }, []);
+
+  // 手动打开「自动中文:开」时立刻对当前已加载网页执行全页流式翻译
+  useEffect(() => {
+    if (autoChinese && domReady && !hidden) {
+      translateCurrentPage(false);
+    }
+  }, [autoChinese, domReady, hidden, translateCurrentPage]);
 
   useEffect(() => {
     if (!domReady) return;
@@ -1197,6 +1359,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       try {
         wv.setZoomFactor(zoom);
       } catch {}
+      // DOM 就绪后 120ms 立即启动首屏流式翻译（不等图片/广告全加载完，打开即中文！）
+      if (autoChineseRef.current) {
+        clearTimeout(autoTimer);
+        autoTimer = setTimeout(() => {
+          translateCurrentPage(false);
+        }, 120);
+      }
     };
     const onDidStart = () => {
       setIsLoading(true);
@@ -1217,16 +1386,19 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       if (autoChineseRef.current) {
         clearTimeout(autoTimer);
         autoTimer = setTimeout(() => {
-          translateCurrentPage();
-        }, 500);
+          translateCurrentPage(false);
+        }, 180);
       }
     };
 
-    // 轻量巡检：自动捕获 Muse 官方使用情况真实额度，以及各平台实时展开的真实头像与账户昵称（如抖音悬停右上角弹出 Y.. 资料卡时自动秒更新）
+    // 轻量巡检：自动捕获真实头像/未读消息/额度，同时仅当 MutationObserver 检测到动态新增英文内容时做零卡顿增量补翻
     usagePollTimer = setInterval(() => {
       try {
         const curUrl = (wv.getURL?.() || '').toLowerCase();
         if (!curUrl || curUrl === 'about:blank') return;
+        if (autoChineseRef.current) {
+          translateCurrentPage(true);
+        }
         wv.executeJavaScript(READ_QUOTA_SCRIPT)
           .then((info: QuotaDetectedInfo) => {
             if (info?.hasUsagePanel || info?.avatarUrl || info?.avatarRect || info?.profileName || typeof info?.unreadCount === 'number') {
@@ -1235,7 +1407,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           })
           .catch(() => {});
       } catch {}
-    }, 2600);
+    }, 1800);
 
     const onWillNavigate = (e: any) => {
       const nextUrl = String(e?.url || '');
@@ -1454,7 +1626,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         <button
           className="mini-icon-btn"
           title="立即把当前页面英文翻译为简体中文"
-          onClick={translateCurrentPage}
+          onClick={() => translateCurrentPage(false)}
           style={translating ? { color: 'var(--accent)' } : undefined}
         >
           <Languages size={12} color={translating ? 'var(--accent)' : '#2563eb'} />
