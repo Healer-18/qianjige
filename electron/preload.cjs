@@ -49,6 +49,20 @@ contextBridge.exposeInMainWorld('aihub', {
   detectLocalPorts: () => ipcRenderer.invoke('proxy:detectLocalPorts'),
   checkLocalProxyAlive: (params) => ipcRenderer.invoke('proxy:checkLocalProxyAlive', params),
   testAccountProxy: (params) => ipcRenderer.invoke('proxy:testAccount', params),
+  checkIpPurity: (params) => ipcRenderer.invoke('purity:checkIp', params),
+  scanVpnGate: (params) => ipcRenderer.invoke('vpngate:scan', params),
+  exportVpnGateMihomo: (params) => ipcRenderer.invoke('vpngate:exportMihomo', params),
+  radarGetStatus: () => ipcRenderer.invoke('radar:getStatus'),
+  radarSaveConfig: (patch) => ipcRenderer.invoke('radar:saveConfig', patch),
+  radarPickOvpnDir: () => ipcRenderer.invoke('radar:pickOvpnDir'),
+  radarImportOvpnDir: (params) => ipcRenderer.invoke('radar:importOvpnDir', params),
+  radarSyncRemote: (params) => ipcRenderer.invoke('radar:syncRemote', params),
+  radarStartMihomo: (params) => ipcRenderer.invoke('radar:startMihomo', params),
+  radarStopMihomo: () => ipcRenderer.invoke('radar:stopMihomo'),
+  radarPatrolNow: () => ipcRenderer.invoke('radar:patrolNow'),
+  radarRefreshPool: (params) => ipcRenderer.invoke('radar:refreshPool', params),
+  radarTogglePin: (params) => ipcRenderer.invoke('radar:togglePin', params),
+  radarRemovePoolNode: (params) => ipcRenderer.invoke('radar:removePoolNode', params),
   clearAccountStorage: (params) => ipcRenderer.invoke('proxy:clearStorage', params),
   fetchSubscription: (params) => ipcRenderer.invoke('proxy:fetchSubscription', params),
   getCookies: (params) => ipcRenderer.invoke('cookie:get', params),
@@ -79,6 +93,11 @@ contextBridge.exposeInMainWorld('aihub', {
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
   downloadAndInstallUpdate: (params) => ipcRenderer.invoke('app:downloadAndInstallUpdate', params),
   cancelUpdateDownload: () => ipcRenderer.invoke('app:cancelUpdateDownload'),
+  onIpAlert: (cb) => {
+    const fn = (_e, payload) => cb(payload);
+    ipcRenderer.on('network:ipAlert', fn);
+    return () => ipcRenderer.removeListener('network:ipAlert', fn);
+  },
   onUpdateProgress: (cb) => {
     const fn = (_e, payload) => cb(payload);
     ipcRenderer.on('app:updateProgress', fn);

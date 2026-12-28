@@ -1233,8 +1233,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       const bounds = measureDockBounds(force);
       const res = await window.aihub?.openInIsolatedChrome({
         accountId: account.id,
+        partition: account.partition,
         url: target,
         proxyUrl: account.proxyUrl,
+        countryCode: account.countryCode,
         bounds,
         force
       });

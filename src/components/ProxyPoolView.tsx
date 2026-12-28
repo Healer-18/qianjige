@@ -8,14 +8,16 @@ import {
   Play,
   Plus,
   Radar,
+  ShieldCheck,
   Shuffle,
   Square,
   Trash2,
   Wand2,
   Wifi
 } from 'lucide-react';
-import { AccountItem, ProxyNode, SingBoxMapping, SingBoxStatus } from '../types';
+import { AccountItem, IpPurityReport, ProxyNode, RadarMapping, SingBoxMapping, SingBoxStatus } from '../types';
 import { BeanAvatar } from './BeanAvatar';
+import { PurityAndVpnGatePanel } from './PurityAndVpnGatePanel';
 
 interface Props {
   accounts: AccountItem[];
@@ -35,6 +37,7 @@ interface Props {
   onTestAllAccounts: () => void;
   onSmartRepairAll?: () => void;
   onApplySingBoxMappings?: (mappings: SingBoxMapping[], autoBindAccounts: boolean) => void;
+  onApplyRadarMappings?: (mappings: RadarMapping[], targetPlatforms: string[]) => Promise<void> | void;
   onDetachWindow?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -108,6 +111,7 @@ export const ProxyPoolView: React.FC<Props> = ({
   onTestAllAccounts,
   onSmartRepairAll,
   onApplySingBoxMappings,
+  onApplyRadarMappings,
   onDetachWindow,
   onNotify
 }) => {
@@ -121,6 +125,60 @@ export const ProxyPoolView: React.FC<Props> = ({
   const [platformGroupFilter, setPlatformGroupFilter] = useState('ALL');
   const [sbStatus, setSbStatus] = useState<SingBoxStatus | null>(null);
   const [sbLoading, setSbLoading] = useState(false);
+  const [purityMap, setPurityMap] = useState<Record<string, IpPurityReport>>({});
+  const [checkingPurityAll, setCheckingPurityAll] = useState(false);
+  const [inspectIp, setInspectIp] = useState('');
+
+  const handleCheckSinglePurity = async (acc: AccountItem) => {
+    if (!window.aihub?.checkIpPurity) return;
+    const res = await window.aihub.checkIpPurity({
+      ip: acc.ip && acc.ip !== '本地直连' ? acc.ip : undefined,
+      partition: acc.partition,
+      proxyUrl: acc.proxyUrl
+    });
+    setPurityMap((prev) => ({ ...prev, [acc.id]: res }));
+    if (res.ok) {
+      if ((res.riskScore ?? 0) >= 60) {
+        onNotify(`【纯净度预警】${acc.name} (${res.ip}) 风险分 ${res.riskScore}/100：${(res.warnings || []).slice(0, 2).join('、')}`);
+      } else {
+        onNotify(`${acc.name} (${res.ip}) XBuding 风险分 ${res.riskScore}/100 · ${res.isResidential ? '真家宽' : res.ipType}`);
+      }
+    } else {
+      onNotify(res.error || '纯净度体检失败');
+    }
+  };
+
+  const handleCheckAllPurity = async () => {
+    if (!window.aihub?.checkIpPurity || checkingPurityAll) return;
+    setCheckingPurityAll(true);
+    try {
+      const uniqueIps = Array.from(
+        new Set(accounts.map((a) => a.ip).filter((ip): ip is string => Boolean(ip && ip !== '本地直连')))
+      );
+      const ipResults = new Map<string, IpPurityReport>();
+      for (const ip of uniqueIps) {
+        const rep = await window.aihub.checkIpPurity({ ip });
+        ipResults.set(ip, rep);
+      }
+      const nextMap: Record<string, IpPurityReport> = { ...purityMap };
+      let warnCount = 0;
+      for (const acc of accounts) {
+        if (acc.ip && ipResults.has(acc.ip)) {
+          const r = ipResults.get(acc.ip)!;
+          nextMap[acc.id] = r;
+          if (r.ok && (r.riskScore ?? 0) >= 60) warnCount++;
+        }
+      }
+      setPurityMap(nextMap);
+      onNotify(
+        uniqueIps.length === 0
+          ? '请先点「一键测 IP」获取出口 IP，再做纯净度体检'
+          : `XBuding 纯净度体检完成：共测 ${uniqueIps.length} 个独立出口，其中 ${warnCount} 个账号触发高风险预警`
+      );
+    } finally {
+      setCheckingPurityAll(false);
+    }
+  };
 
   useEffect(() => {
     window.aihub?.singboxStatus().then((st) => setSbStatus(st));
@@ -269,6 +327,15 @@ export const ProxyPoolView: React.FC<Props> = ({
           <button className="btn btn-sm" onClick={onTestAllAccounts} disabled={testingAll}>
             <Wifi size={13} /> {testingAll ? '全员测速中...' : '一键测 IP'}
           </button>
+          <button
+            className="btn btn-sm"
+            style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+            onClick={handleCheckAllPurity}
+            disabled={checkingPurityAll}
+            title="调用 ip.xbuding.com 批量检测所有账号当前出口 IP 的纯净度与风控等级"
+          >
+            <ShieldCheck size={13} /> {checkingPurityAll ? '纯净度体检中...' : '一键测纯净度'}
+          </button>
           {onDetachWindow && (
             <button className="btn btn-sm" onClick={onDetachWindow} title="把代理池拆成独立窗口拖到副屏">
               <ExternalLink size={13} /> 弹出副屏
@@ -345,6 +412,26 @@ export const ProxyPoolView: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* 纯净家宽雷达中心 + 内嵌 XBuding 纯净度工作台 */}
+      <PurityAndVpnGatePanel
+        accounts={accounts}
+        defaultUpstreamProxy={
+          proxies.find((p) => /127\.0\.0\.1:(7890|7897)/.test(p.proxyUrl))?.proxyUrl || 'http://127.0.0.1:7890'
+        }
+        onAddProxies={onAddProxies}
+        onApplyRadarMappings={onApplyRadarMappings}
+        onAfterAssignPlatforms={(pfs) => {
+          // 分配后自动把下方账号列表切到目标平台（如 TikTok），一眼就能看到已经同步绑定成功
+          if (pfs && pfs.length === 1) {
+            setPlatformGroupFilter(pfs[0]);
+          } else if (pfs && pfs.length > 1) {
+            setPlatformGroupFilter(pfs[0]);
+          }
+        }}
+        onNotify={onNotify}
+        externalInspectIp={inspectIp}
+      />
+
       <div style={{ display: 'grid', gridTemplateColumns: '1.05fr 1.15fr', gap: 14, alignItems: 'start' }}>
         {/* 左栏：按软件分组的账号代理绑定表 */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -386,6 +473,18 @@ export const ProxyPoolView: React.FC<Props> = ({
                   <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
                     {acc.ip ? `${acc.ip} · ${acc.countryCode || ''}` : '未测速'}
                   </div>
+                  {purityMap[acc.id]?.ok && (
+                    <div style={{ marginTop: 2, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      <span
+                        className={`latency-tag ${(purityMap[acc.id].riskScore ?? 50) <= 30 ? 'fast' : (purityMap[acc.id].riskScore ?? 50) < 60 ? 'mid' : 'slow'}`}
+                        style={{ cursor: 'pointer', fontSize: 10 }}
+                        title={(purityMap[acc.id].warnings || []).join(' · ') || '点击在 XBuding 查看详情'}
+                        onClick={() => purityMap[acc.id].ip && setInspectIp(purityMap[acc.id].ip!)}
+                      >
+                        风险{purityMap[acc.id].riskScore}·{purityMap[acc.id].isResidential ? '家宽' : '机房'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <select
@@ -413,6 +512,13 @@ export const ProxyPoolView: React.FC<Props> = ({
 
                 <button className="mini-icon-btn" title="检测此账号真实出口 IP" onClick={() => onTestSingleAccount(acc.id)}>
                   <Radar size={13} color="var(--accent)" />
+                </button>
+                <button
+                  className="mini-icon-btn"
+                  title="用 XBuding 检测此账号出口 IP 纯净度"
+                  onClick={() => handleCheckSinglePurity(acc)}
+                >
+                  <ShieldCheck size={13} color="var(--success)" />
                 </button>
               </div>
             ))}
@@ -542,7 +648,9 @@ export const ProxyPoolView: React.FC<Props> = ({
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
-                        maxWidth: 340
+                        maxWidth: 340,
+                        userSelect: 'text',
+                        cursor: 'text'
                       }}
                     >
                       {p.proxyUrl}

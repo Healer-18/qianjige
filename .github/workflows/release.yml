@@ -43,6 +43,19 @@ jobs:
           cp /tmp/sing-box-1.14.11-darwin-amd64/sing-box bin/sing-box-darwin-amd64
           chmod +x bin/sing-box-darwin-amd64
 
+      - name: 下载 macOS 双架构 Mihomo 家宽雷达内核 (arm64 + amd64)
+        run: |
+          mkdir -p bin
+          curl -L -o /tmp/mh-arm64.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-arm64-v1.19.36.gz"
+          gunzip -f /tmp/mh-arm64.gz
+          cp /tmp/mh-arm64 bin/mihomo-darwin-arm64
+          chmod +x bin/mihomo-darwin-arm64
+
+          curl -L -o /tmp/mh-amd64.gz "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-amd64-compatible-v1.19.36.gz"
+          gunzip -f /tmp/mh-amd64.gz
+          cp /tmp/mh-amd64 bin/mihomo-darwin-amd64
+          chmod +x bin/mihomo-darwin-amd64
+
       - name: 编译前端并生成 macOS 原生 .dmg 与 .zip（Apple Silicon + Intel）
         run: |
           npm run build
@@ -71,8 +84,14 @@ jobs:
       - name: 安装项目依赖
         run: npm install
 
-      - name: 下载 Windows 64位 sing-box 代理内核
-        run: npm run setup:singbox
+      - name: 下载 Windows 64位 sing-box 与 Mihomo 代理内核
+        shell: pwsh
+        run: |
+          npm run setup:singbox
+          Invoke-WebRequest -Uri "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-compatible-v1.19.36.zip" -OutFile "$env:TEMP/mihomo.zip"
+          Expand-Archive -Force "$env:TEMP/mihomo.zip" "$env:TEMP/mihomo-out"
+          $exe = Get-ChildItem "$env:TEMP/mihomo-out" -Filter "mihomo*.exe" | Select-Object -First 1
+          Copy-Item $exe.FullName "bin/mihomo.exe" -Force
 
       - name: 编译前端并生成 Windows 安装包、便携版与免安装压缩包
         run: |

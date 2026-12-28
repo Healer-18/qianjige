@@ -6,9 +6,21 @@ const tcpNet = require('net');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { SingBoxManager } = require('./singbox.cjs');
-const { buildFingerprintForPartition } = require('./fingerprint.cjs');
+const { buildFingerprintForPartition, buildAcceptLanguageHeader } = require('./fingerprint.cjs');
+const { applyFingerprintWhenReady, buildUserAgent } = require('./fingerprint-apply.cjs');
+
+// 同一窗口同样的指纹只应用一次（避免多余的重载）；指纹变化(如国家改了)才会重新应用
+const appliedFpSig = new WeakMap();
+function applyFpLive(contents, fp) {
+  const sig = `${fp.timezone}|${fp.lang}|${fp.proxyMode}|${fp.uaFullVersion}`;
+  if (appliedFpSig.get(contents) === sig) return Promise.resolve();
+  appliedFpSig.set(contents, sig);
+  return applyFingerprintWhenReady(contents, fp, (...a) => console.warn('[fp]', ...a)).catch(() => {});
+}
 const { LocalMcpServer } = require('./mcp-server.cjs');
 const { ChromeDockManager } = require('./chrome-dock.cjs');
+const { checkIpPurity, scanVpnGateNodes, exportVpnGateMihomo, parseVpnGateCsv } = require('./vpngate-purity.cjs');
+const { MAINSTREAM_COUNTRIES, annotateNodesWithHistory, importLocalOvpnFolder, syncRemoteRadarSpace, MihomoRadarManager } = require('./mihomo-radar.cjs');
 
 // 永久固定用户数据目录（在任何更新、免安装版与正式安装版切换时 100% 保留全部登录态、Cookie、代理与设置，绝不丢失！）
 (function lockPersistentUserDataDir() {
@@ -152,6 +164,7 @@ if (!gotLock) {
 let mainWindow = null;
 const detachedWindows = new Map();
 let singboxManager = null;
+let mihomoRadarManager = null;
 let mcpServer = null;
 let chromeDockManager = null;
 // 保存带认证信息的代理凭据，按 partition 存储
@@ -161,8 +174,30 @@ const partitionFingerprintMap = new Map();
 const configuredSessions = new WeakSet();
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const BUILTIN_SKILLS_DIR = path.join(PROJECT_ROOT, 'skills');
-const SINGBOX_BIN_PATH = path.join(PROJECT_ROOT, 'bin', 'sing-box.exe');
+const BUILTIN_SKILLS_DIR =
+  app.isPackaged && fs.existsSync(path.join(process.resourcesPath, 'skills'))
+    ? path.join(process.resourcesPath, 'skills')
+    : path.join(PROJECT_ROOT, 'skills');
+const SINGBOX_BIN_NAME =
+  process.platform === 'win32'
+    ? 'sing-box.exe'
+    : process.platform === 'darwin'
+      ? `sing-box-darwin-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
+      : 'sing-box';
+const SINGBOX_BIN_PATH =
+  app.isPackaged || fs.existsSync(path.join(process.resourcesPath || '', 'bin', SINGBOX_BIN_NAME))
+    ? path.join(process.resourcesPath, 'bin', SINGBOX_BIN_NAME)
+    : path.join(PROJECT_ROOT, 'bin', SINGBOX_BIN_NAME);
+const MIHOMO_BIN_NAME =
+  process.platform === 'win32'
+    ? 'mihomo.exe'
+    : process.platform === 'darwin'
+      ? `mihomo-darwin-${process.arch === 'arm64' ? 'arm64' : 'amd64'}`
+      : 'mihomo';
+const MIHOMO_BIN_PATH =
+  app.isPackaged || fs.existsSync(path.join(process.resourcesPath || '', 'bin', MIHOMO_BIN_NAME))
+    ? path.join(process.resourcesPath, 'bin', MIHOMO_BIN_NAME)
+    : path.join(PROJECT_ROOT, 'bin', MIHOMO_BIN_NAME);
 
 function getStateFilePath() {
   return path.join(app.getPath('userData'), 'aihub-studio-state.json');
@@ -245,6 +280,11 @@ function createWindow() {
 // 拦截所有 webview 内部的新窗口打开请求，转发给前端在当前浮窗内开子页（不丢滚动条）
 app.on('web-contents-created', (_event, contents) => {
   if (contents.getType() === 'webview') {
+    // 登记存活的账号窗口，并立即应用该账号的指纹（WebRTC / 时区 / 语言 / UA）
+    liveWebviews.add(contents);
+    contents.once('destroyed', () => liveWebviews.delete(contents));
+    const fpNow = getFingerprintForSession(contents.session);
+    applyFpLive(contents, fpNow);
     // 给每个隔离网页补充原生简体中文右键菜单（复制、粘贴、剪切、撤销、刷新、后退等）
     contents.on('context-menu', (_e, params) => {
       const menuItems = [];
@@ -286,8 +326,8 @@ app.on('web-contents-created', (_event, contents) => {
       }
     });
 
-    const CLEAN_CHROME_UA =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    // UA 的大版本必须和内置 Chromium 内核一致，否则会被 Client Hints / 特性检测识破
+    const CLEAN_CHROME_UA = buildUserAgent();
     const AUTH_POPUP_RE =
       /accounts\.google\.com|auth\.openai\.com|auth0\.com|appleid\.apple\.com|login\.microsoftonline\.com|github\.com\/login|accounts\.x\.ai|auth\.meta\.com|stripe\.com|link\.com|link\.co|paypal\.com|checkout\.|connect\.|connector|authorize|consent|billing|wallet|passport\.|oauth|servicelogin|\/login\b|\/signin\b|\/sign-in\b|\/auth\//i;
     const AI_OPENER_RE = /muse\.ai|claude\.ai|chatgpt\.com|openai\.com|grok\.com|x\.ai|deepseek\.com|kimi\.|doubao\.com|tongyi\.aliyun\.com/i;
@@ -397,7 +437,8 @@ app.on('web-contents-created', (_event, contents) => {
         { urls: ['*://*/*'], types: ['mainFrame', 'subFrame', 'xhr'] },
         (details, callback) => {
           const headers = { ...(details.requestHeaders || {}) };
-          headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.5';
+          const fpHdr = getFingerprintForSession(ses);
+          headers['Accept-Language'] = fpHdr ? buildAcceptLanguageHeader(fpHdr) : 'zh-CN,zh;q=0.9,en;q=0.5';
           if (headers['User-Agent'] && /Electron|aihub/i.test(headers['User-Agent'])) {
             headers['User-Agent'] = CLEAN_CHROME_UA;
           }
@@ -470,10 +511,142 @@ function parseProxyInput(rawProxy) {
 // 记录每个隔离分区当前已生效的代理签名：配置未变时不再重复调用 ses.setProxy，彻底杜绝测 IP / 重检时踢断 Muse 等网页的 WebSocket 长连接！
 const appliedProxySigMap = new Map();
 
+// ===== 指纹与网络监控（按账号 partition） =====
+const sessionFpMap = new WeakMap(); // Session -> 指纹画像
+const liveWebviews = new Set(); // 当前存活的 webview webContents
+let fpRegistry = null; // partition -> { countryCode, proxyMode }，落盘，重启后首个页面也能拿到正确指纹
+
+function fpRegistryFile() {
+  return path.join(app.getPath('userData'), 'fingerprint-registry.json');
+}
+function loadFpRegistry() {
+  if (fpRegistry) return fpRegistry;
+  fpRegistry = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(fpRegistryFile(), 'utf8'));
+    for (const [k, v] of Object.entries(raw || {})) fpRegistry.set(k, v);
+  } catch {}
+  return fpRegistry;
+}
+function saveFpRegistry() {
+  try {
+    fs.writeFileSync(fpRegistryFile(), JSON.stringify(Object.fromEntries(loadFpRegistry())), 'utf8');
+  } catch {}
+}
+
+function getFingerprintForSession(ses) {
+  if (!ses) return null;
+  let fp = sessionFpMap.get(ses);
+  if (fp) return fp;
+  for (const [partition, meta] of loadFpRegistry()) {
+    if (session.fromPartition(partition) === ses) {
+      fp = buildFingerprintForPartition(partition, meta.countryCode, { proxyMode: meta.proxyMode });
+      sessionFpMap.set(ses, fp);
+      partitionFingerprintMap.set(partition, fp);
+      return fp;
+    }
+  }
+  // 尚未登记的会话：用其存储路径做稳定种子（中性画像，不伪装时区），并缓存，等 applyProxy 拿到国家后再覆盖
+  fp = buildFingerprintForPartition(ses.storagePath || 'default', 'SYS');
+  sessionFpMap.set(ses, fp);
+  return fp;
+}
+
+function refreshLiveWebviews(ses) {
+  const fp = sessionFpMap.get(ses);
+  if (!fp) return;
+  for (const c of liveWebviews) {
+    if (!c.isDestroyed() && c.session === ses) {
+      applyFpLive(c, fp);
+    }
+  }
+}
+
+// ----- 出口 IP 监控：代理漂移 / 国家不符 / 掉线 告警；国家变化时熔断，绝不让真实 IP 暴露 -----
+const IP_MONITOR_INTERVAL_MS = 3 * 60 * 1000;
+const monitoredPartitions = new Map(); // partition -> { baseline:{ip,loc}, fails, blocked }
+let ipMonitorTimer = null;
+
+function emitIpAlert(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('network:ipAlert', { at: Date.now(), ...payload });
+  }
+}
+
+async function probeExit(partition) {
+  const ses = session.fromPartition(partition);
+  const res = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 6000);
+  const ip = (res.body.match(/^ip=(.+)$/m) || [])[1]?.trim();
+  const loc = (res.body.match(/^loc=(.+)$/m) || [])[1]?.trim();
+  if (!ip) throw new Error('no ip');
+  return { ip, loc };
+}
+
+async function checkPartitionExit(partition) {
+  const st = monitoredPartitions.get(partition);
+  if (!st || st.blocked) return;
+  const declared = loadFpRegistry().get(partition)?.countryCode;
+  try {
+    const cur = await probeExit(partition);
+    st.fails = 0;
+    if (!st.baseline) {
+      st.baseline = cur;
+      if (declared && declared !== 'SYS' && declared !== 'CN' && cur.loc && cur.loc !== declared && !(declared === 'UK' && cur.loc === 'GB')) {
+        emitIpAlert({ partition, kind: 'country-mismatch', declared, actual: cur.loc, ip: cur.ip });
+      }
+      // 自动做一次 XBuding 纯净度体检，高风险或高共享出口立即预警
+      checkIpPurity({ ip: cur.ip, ses: session.defaultSession, fetchViaSession })
+        .then((rep) => {
+          if (rep && (rep.riskScore >= 60 || rep.flags?.isDatacenter || rep.businessFit?.tiktok?.status === 'bad')) {
+            emitIpAlert({
+              partition,
+              kind: 'purity-warning',
+              ip: cur.ip,
+              riskScore: rep.riskScore,
+              warnings: rep.warnings
+            });
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    if (cur.loc !== st.baseline.loc) {
+      // 出口国家变了：立刻熔断该窗口的网络，防止用错误的 IP 登录账号
+      st.blocked = true;
+      appliedProxySigMap.delete(partition);
+      try {
+        await session.fromPartition(partition).setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9' });
+      } catch {}
+      emitIpAlert({ partition, kind: 'country-changed', blocked: true, from: st.baseline, to: cur });
+    } else if (cur.ip !== st.baseline.ip) {
+      emitIpAlert({ partition, kind: 'ip-changed', from: st.baseline, to: cur });
+      st.baseline = cur;
+    }
+  } catch {
+    st.fails = (st.fails || 0) + 1;
+    if (st.fails === 3) emitIpAlert({ partition, kind: 'unreachable' });
+  }
+}
+
+function startIpMonitor() {
+  if (ipMonitorTimer) return;
+  ipMonitorTimer = setInterval(async () => {
+    for (const partition of [...monitoredPartitions.keys()]) {
+      await checkPartitionExit(partition);
+    }
+  }, IP_MONITOR_INTERVAL_MS);
+  if (ipMonitorTimer.unref) ipMonitorTimer.unref();
+}
+
 async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode, force = false) {
   const ses = session.fromPartition(partition);
   const parsed = parseProxyInput(proxyUrl);
-  const nextSig = `${parsed.mode}|${parsed.proxyRules || ''}|${parsed.auth ? parsed.auth.username : ''}`;
+  // 没传国家时沿用上一次已知的国家，避免被意外重置
+  const prev = loadFpRegistry().get(partition);
+  const cc = countryCode || prev?.countryCode || 'SYS';
+  // 独立海外代理严格仅绕过本机回环，绝不走国内直连清单（防止 TikTok/海外站点的关联域名或追踪脚本走本地真实 IP 泄漏）
+  const bypassRules = cc === 'CN' ? CN_BYPASS_RULES : 'localhost,127.0.0.1,<local>';
+  const nextSig = `${parsed.mode}|${parsed.proxyRules || ''}|${parsed.auth ? parsed.auth.username : ''}|${bypassRules}`;
 
   if (force || appliedProxySigMap.get(partition) !== nextSig) {
     if (parsed.mode === 'system') {
@@ -486,7 +659,7 @@ async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode
       await ses.setProxy({
         mode: 'fixed_servers',
         proxyRules: parsed.proxyRules,
-        proxyBypassRules: CN_BYPASS_RULES
+        proxyBypassRules: bypassRules
       });
       if (parsed.auth) {
         proxyAuthMap.set(partition, parsed.auth);
@@ -500,8 +673,26 @@ async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode
   if (userAgent) {
     ses.setUserAgent(userAgent);
   }
-  const fp = buildFingerprintForPartition(partition, countryCode || 'SYS');
+  const fp = buildFingerprintForPartition(partition, cc, { proxyMode: parsed.mode });
   partitionFingerprintMap.set(partition, fp);
+  sessionFpMap.set(ses, fp);
+  if (!prev || prev.countryCode !== cc || prev.proxyMode !== parsed.mode) {
+    loadFpRegistry().set(partition, { countryCode: cc, proxyMode: parsed.mode });
+    saveFpRegistry();
+  }
+  refreshLiveWebviews(ses);
+
+  // 只监控固定代理(专属 IP)的账号；重新应用代理 = 解除熔断并重置基线
+  if (parsed.mode === 'fixed_servers') {
+    const old = monitoredPartitions.get(partition);
+    if (force || !old || old.blocked || (old.sig !== nextSig)) {
+      monitoredPartitions.set(partition, { sig: nextSig, baseline: null, fails: 0, blocked: false });
+      setTimeout(() => checkPartitionExit(partition), 4000);
+    }
+    startIpMonitor();
+  } else {
+    monitoredPartitions.delete(partition);
+  }
   return { ok: true, mode: parsed.mode, proxyRules: parsed.proxyRules || parsed.mode, fingerprint: fp };
 }
 
@@ -663,15 +854,8 @@ function registerIpcHandlers() {
   // 同步提供给 webview-preload.cjs 的深度防关联指纹查询
   ipcMain.on('fingerprint:get-self', (event) => {
     try {
-      const storagePath = event.sender?.session?.storagePath || '';
-      for (const [partKey, fp] of partitionFingerprintMap.entries()) {
-        const shortKey = partKey.replace(/^persist:/, '');
-        if (storagePath.endsWith(shortKey)) {
-          event.returnValue = fp;
-          return;
-        }
-      }
-      event.returnValue = buildFingerprintForPartition(storagePath || 'default', 'US');
+      const ses = event.sender?.session;
+      event.returnValue = getFingerprintForSession(ses) || buildFingerprintForPartition('default', 'SYS');
     } catch {
       event.returnValue = null;
     }
@@ -795,6 +979,335 @@ function registerIpcHandlers() {
     return applyProxyToPartition(partition, proxyUrl, userAgent, countryCode);
   });
 
+  // XBuding IP 纯净度检测（可查指定 IP，也可直接走某个账号窗口的隔离代理查其实时出口）
+  ipcMain.handle('purity:checkIp', async (_e, { ip, partition, proxyUrl, forceRefresh } = {}) => {
+    try {
+      const cleanIp = String(ip || '').trim();
+      let ses = session.defaultSession;
+      if (!cleanIp && partition) {
+        if (proxyUrl) await applyProxyToPartition(partition, proxyUrl);
+        ses = session.fromPartition(partition);
+      }
+      return await checkIpPurity({ ip: cleanIp, ses, fetchViaSession, forceRefresh: Boolean(forceRefresh) });
+    } catch (err) {
+      return { ok: false, error: err?.message || '纯净度检测失败' };
+    }
+  });
+
+  // VPN Gate 低并发家宽实时筛选 + XBuding 纯净度打分 + 跨天稳定性四档历史累积
+  ipcMain.handle('vpngate:scan', async (_e, params = {}) => {
+    try {
+      const { upstreamProxyUrl, countries, maxSessions, maxRiskScore, onlyResidential, tcpOnly, scanLimit } = params;
+      let fetchSes = session.defaultSession;
+      if (upstreamProxyUrl && String(upstreamProxyUrl).trim() && !/^(system|direct)/i.test(String(upstreamProxyUrl).trim())) {
+        fetchSes = session.fromPartition('temp:vpngate-fetch');
+        const parsed = parseProxyInput(upstreamProxyUrl);
+        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+          await fetchSes.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+      }
+      const countryList = Array.isArray(countries) && countries.length > 0 ? countries : Object.keys(MAINSTREAM_COUNTRIES);
+      const raw = await scanVpnGateNodes({
+        ses: fetchSes,
+        puritySes: session.defaultSession,
+        fetchViaSession,
+        countries: countryList,
+        maxSessions,
+        maxRiskScore,
+        onlyResidential,
+        tcpOnly,
+        scanLimit
+      });
+      if (!raw.ok) return raw;
+      const hist = annotateNodesWithHistory({
+        userDataDir: app.getPath('userData'),
+        nodes: raw.nodes || [],
+        maxSessions: maxSessions ?? 15,
+        maxRiskScore: maxRiskScore ?? 45,
+        markMissingAsGone: true
+      });
+      const result = { ...raw, ...hist };
+      mihomoRadarManager?.savePool(result);
+      return result;
+    } catch (err) {
+      return { ok: false, error: err?.message || 'VPN Gate 扫描失败' };
+    }
+  });
+
+  // 把选中的低并发 VPN Gate 家宽节点生成 Mihomo 多端口配置并写入本地目录
+  ipcMain.handle('vpngate:exportMihomo', async (_e, { nodes, startPort, upstreamProxyUrl } = {}) => {
+    try {
+      const outputDir = path.join(app.getPath('userData'), 'vpngate-mihomo');
+      return exportVpnGateMihomo({ nodes, startPort, upstreamProxyUrl, outputDir });
+    } catch (err) {
+      return { ok: false, error: err?.message || '导出 Mihomo 配置失败' };
+    }
+  });
+
+  // ===== 家宽纯净度雷达（本地 .ovpn 导入 / Muse 远程空间同步 / 内置 Mihomo 托管 / 定时巡检） =====
+  const runRadarPatrol = async () => {
+    if (!mihomoRadarManager) return { ok: false, error: '雷达尚未就绪' };
+    const cfg = mihomoRadarManager.patrolConfig || {};
+    const activeMappings = mihomoRadarManager.mappings || [];
+    const maxRisk = Number(cfg.maxRiskScore) || 45;
+
+    // 若内置 Mihomo 未在跑，也检查已绑了独立代理的账号出口
+    const targets = [];
+    if (activeMappings.length > 0) {
+      for (const m of activeMappings) {
+        targets.push({ label: m.label, proxyUrl: m.proxyUrl, expectedCc: m.countryCode, localPort: m.localPort });
+      }
+    }
+
+    const items = [];
+    let warnCount = 0;
+    for (const t of targets) {
+      const entry = { label: t.label, proxyUrl: t.proxyUrl, alive: false, ip: '', countryCode: '', riskScore: null, warnings: [] };
+      try {
+        if (t.localPort) {
+          const okTcp = await checkTcpPort('127.0.0.1', t.localPort, 600);
+          if (!okTcp) {
+            entry.warnings.push(`端口 ${t.localPort} 未监听`);
+            warnCount++;
+            items.push(entry);
+            continue;
+          }
+        }
+        const ses = session.fromPartition(`temp:patrol-${t.localPort || 'ext'}`);
+        const parsed = parseProxyInput(t.proxyUrl);
+        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+          await ses.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+        const trace = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 8000);
+        const ip = (trace.body.match(/^ip=(.+)$/m) || [])[1]?.trim() || '';
+        const loc = (trace.body.match(/^loc=(.+)$/m) || [])[1]?.trim() || '';
+        if (!ip) {
+          entry.warnings.push('出口探测无响应');
+          warnCount++;
+        } else {
+          entry.alive = true;
+          entry.ip = ip;
+          entry.countryCode = loc;
+          if (t.expectedCc && t.expectedCc !== 'AUTO' && loc && loc !== t.expectedCc && !(t.expectedCc === 'UK' && loc === 'GB')) {
+            entry.warnings.push(`国家漂移(${t.expectedCc}→${loc})`);
+          }
+          try {
+            const purity = await checkIpPurity({ ip, ses: session.defaultSession, fetchViaSession, forceRefresh: true });
+            entry.riskScore = purity.riskScore ?? null;
+            if ((purity.riskScore ?? 0) > maxRisk) {
+              entry.warnings.push(`风险超标(${purity.riskScore}>${maxRisk})`);
+            }
+            if (purity.businessFit?.tiktok?.status === 'bad') {
+              entry.warnings.push('TikTok不建议');
+            }
+          } catch {}
+          if (entry.warnings.length > 0) warnCount++;
+        }
+      } catch {
+        entry.warnings.push('隧道超时/掉线');
+        warnCount++;
+      }
+      items.push(entry);
+    }
+
+    const summary =
+      targets.length === 0
+        ? '暂无正在运行的雷达家宽端口（请先导入/扫描并点「启动家宽引擎」）'
+        : `巡检 ${targets.length} 条家宽端口：正常 ${targets.length - warnCount}，异常预警 ${warnCount}`;
+    mihomoRadarManager.saveConfig({ lastPatrolAt: Date.now(), lastPatrolSummary: summary });
+
+    if (warnCount > 0) {
+      const badText = items
+        .filter((x) => x.warnings.length > 0)
+        .slice(0, 3)
+        .map((x) => `${x.label}(${x.warnings.join('/')})`)
+        .join('；');
+      emitIpAlert({
+        partition: 'radar',
+        kind: 'radar-patrol',
+        warnings: [badText || summary]
+      });
+    }
+    return { ok: true, summary, warnCount, items, status: mihomoRadarManager.getStatus() };
+  };
+
+  const applyPatrolSchedule = () => {
+    if (!mihomoRadarManager) return;
+    if (mihomoRadarManager.patrolTimer) {
+      clearInterval(mihomoRadarManager.patrolTimer);
+      mihomoRadarManager.patrolTimer = null;
+    }
+    const cfg = mihomoRadarManager.patrolConfig || {};
+    if (cfg.patrolEnabled) {
+      const mins = Math.max(5, Math.min(240, Number(cfg.patrolIntervalMin) || 30));
+      mihomoRadarManager.patrolTimer = setInterval(() => {
+        runRadarPatrol().catch(() => {});
+      }, mins * 60 * 1000);
+      if (mihomoRadarManager.patrolTimer.unref) mihomoRadarManager.patrolTimer.unref();
+    }
+  };
+
+  ipcMain.handle('radar:getStatus', () => mihomoRadarManager?.getStatus() || null);
+
+  ipcMain.handle('radar:saveConfig', (_e, patch = {}) => {
+    const cfg = mihomoRadarManager.saveConfig(patch);
+    applyPatrolSchedule();
+    return { ok: true, config: cfg, status: mihomoRadarManager.getStatus() };
+  });
+
+  ipcMain.handle('radar:pickOvpnDir', async () => {
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: '选择包含 .ovpn 家宽配置的文件夹',
+      properties: ['openDirectory']
+    });
+    if (res.canceled || !res.filePaths?.[0]) return { ok: false, canceled: true };
+    mihomoRadarManager.saveConfig({ localOvpnDir: res.filePaths[0] });
+    return { ok: true, dir: res.filePaths[0] };
+  });
+
+  ipcMain.handle('radar:importOvpnDir', async (_e, { dirPath, maxRiskScore, maxSessions } = {}) => {
+    try {
+      const target = dirPath || mihomoRadarManager.patrolConfig?.localOvpnDir || '';
+      if (target) mihomoRadarManager.saveConfig({ localOvpnDir: target });
+      const raw = await importLocalOvpnFolder({
+        dirPath: target,
+        puritySes: session.defaultSession,
+        fetchViaSession,
+        maxRiskScore: maxRiskScore ?? 45,
+        maxSessions: maxSessions ?? 15
+      });
+      if (!raw.ok) return raw;
+      const hist = annotateNodesWithHistory({
+        userDataDir: app.getPath('userData'),
+        nodes: raw.nodes || [],
+        maxSessions: maxSessions ?? 15,
+        maxRiskScore: maxRiskScore ?? 45,
+        markMissingAsGone: false
+      });
+      return { ...raw, ...hist };
+    } catch (err) {
+      return { ok: false, error: err?.message || '导入 .ovpn 目录失败' };
+    }
+  });
+
+  ipcMain.handle('radar:syncRemote', async (_e, params = {}) => {
+    try {
+      const { url, upstreamProxyUrl, countries, maxSessions, maxRiskScore, onlyResidential, scanLimit } = params;
+      if (url) mihomoRadarManager.saveConfig({ remoteUrl: url });
+      let fetchSes = session.defaultSession;
+      if (upstreamProxyUrl && String(upstreamProxyUrl).trim() && !/^(system|direct)/i.test(String(upstreamProxyUrl).trim())) {
+        fetchSes = session.fromPartition('temp:radar-remote');
+        const parsed = parseProxyInput(upstreamProxyUrl);
+        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+          await fetchSes.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+      }
+      const raw = await syncRemoteRadarSpace({
+        url,
+        ses: fetchSes,
+        puritySes: session.defaultSession,
+        fetchViaSession,
+        countries,
+        maxSessions,
+        maxRiskScore,
+        onlyResidential,
+        scanLimit
+      });
+      if (!raw.ok) return raw;
+
+      // 若远程是 Muse 的 data.json（为隐私剥离了 ovpn_b64），自动从官方 VPN Gate 按 IP 补齐证书，让节点仍可一键内置启动！
+      let nodes = raw.nodes || [];
+      if (nodes.some((n) => !n.ovpnBase64 && !n.directProxyUrl)) {
+        try {
+          const vgRes = await fetchViaSession(fetchSes, 'https://www.vpngate.net/api/iphone/', 12000);
+          if (vgRes.status >= 200 && vgRes.status < 300) {
+            const byIp = new Map();
+            for (const v of parseVpnGateCsv(vgRes.body)) {
+              if (!byIp.has(v.ip) || v.proto === 'tcp') byIp.set(v.ip, v);
+            }
+            nodes = nodes.map((n) => {
+              if (!n.ovpnBase64 && !n.directProxyUrl && byIp.has(n.ip)) {
+                const match = byIp.get(n.ip);
+                return { ...n, ovpnBase64: match.ovpnBase64, port: match.port || n.port, proto: match.proto || n.proto };
+              }
+              return n;
+            });
+          }
+        } catch {}
+      }
+
+      const hist = annotateNodesWithHistory({
+        userDataDir: app.getPath('userData'),
+        nodes,
+        maxSessions: maxSessions ?? 15,
+        maxRiskScore: maxRiskScore ?? 45,
+        markMissingAsGone: true
+      });
+      const result = { ...raw, ...hist };
+      mihomoRadarManager?.savePool(result);
+      return result;
+    } catch (err) {
+      return { ok: false, error: err?.message || '同步远程雷达空间失败' };
+    }
+  });
+
+  ipcMain.handle('radar:startMihomo', async (_e, { nodes, startPort, upstreamProxyUrl } = {}) => {
+    mihomoRadarManager.saveConfig({
+      startPort: startPort || 10801,
+      upstreamProxyUrl: upstreamProxyUrl || 'http://127.0.0.1:7890'
+    });
+    const res = await mihomoRadarManager.startWithNodes({ nodes, startPort, upstreamProxyUrl });
+    if (res.ok) applyPatrolSchedule();
+    return res;
+  });
+
+  ipcMain.handle('radar:stopMihomo', () => {
+    return { ok: true, status: mihomoRadarManager.stop() };
+  });
+
+  ipcMain.handle('radar:patrolNow', async () => {
+    return runRadarPatrol();
+  });
+
+  // 固定家宽池：排查现有 IP（符合的留下，不符合的淘汰并自动补新），持久化到 radar-pool.json 切页/重启都不丢
+  ipcMain.handle('radar:refreshPool', async (_e, params = {}) => {
+    try {
+      const { upstreamProxyUrl, countries, maxSessions, maxRiskScore, onlyResidential, targetSize } = params;
+      let fetchSes = session.defaultSession;
+      if (upstreamProxyUrl && String(upstreamProxyUrl).trim() && !/^(system|direct)/i.test(String(upstreamProxyUrl).trim())) {
+        fetchSes = session.fromPartition('temp:radar-refresh');
+        const parsed = parseProxyInput(upstreamProxyUrl);
+        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+          await fetchSes.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+      }
+      return await mihomoRadarManager.refreshAndReplacePool({
+        ses: fetchSes,
+        puritySes: session.defaultSession,
+        fetchViaSession,
+        countries,
+        maxSessions,
+        maxRiskScore,
+        onlyResidential,
+        targetSize: targetSize || 8
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || '固定池排查更替失败' };
+    }
+  });
+
+  ipcMain.handle('radar:togglePin', (_e, { id } = {}) => {
+    const pool = mihomoRadarManager.togglePin(id);
+    return { ok: true, pool };
+  });
+
+  ipcMain.handle('radar:removePoolNode', (_e, { id } = {}) => {
+    const pool = mihomoRadarManager.removePoolNode(id);
+    return { ok: true, pool };
+  });
+
+  applyPatrolSchedule();
+
   // 缓存出口 IP -> 地区（5 分钟），避免多账号共享同一系统代理时并发请求 ip-api 触发限流与假性 1300ms+ 高延迟
   const ipGeoCache = new Map();
 
@@ -816,12 +1329,12 @@ function registerIpcHandlers() {
             region = cached.region;
             countryCode = cached.countryCode;
           } else {
-            // 顺带查一次中文城市名并缓存 5 分钟（不影响已测得的真实低延迟数值）
+            // 顺带查一次地区并缓存 5 分钟，走 HTTPS（不走明文 HTTP）
             try {
-              const geo = await fetchViaSession(ses, `http://ip-api.com/json/${encodeURIComponent(ip)}?lang=zh-CN`, 2500);
+              const geo = await fetchViaSession(ses, `https://ipwho.is/${encodeURIComponent(ip)}`, 2500);
               const j = JSON.parse(geo.body);
-              if (j.status === 'success') {
-                countryCode = j.countryCode || countryCode;
+              if (j.success !== false) {
+                countryCode = j.country_code || countryCode;
                 region = `${j.country || ''} ${j.city || ''}`.trim() || region;
                 ipGeoCache.set(ip, { countryCode, region, expiresAt: Date.now() + 5 * 60 * 1000 });
               }
@@ -1158,11 +1671,13 @@ function registerIpcHandlers() {
   });
 
   // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动停靠融合进千机阁右侧工作区
-  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, url, proxyUrl, bounds, prewarm, force }) => {
+  ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, partition, url, proxyUrl, countryCode, bounds, prewarm, force }) => {
     if (!chromeDockManager) {
       return { ok: false, error: '融合引擎尚未就绪' };
     }
-    const res = chromeDockManager.openOrFocus({ accountId, url, proxyUrl, bounds, prewarm: Boolean(prewarm), force: Boolean(force) });
+    const regKey = partition || `persist:${accountId}`;
+    const resolvedCc = countryCode || loadFpRegistry().get(regKey)?.countryCode || 'SYS';
+    const res = chromeDockManager.openOrFocus({ accountId, url, proxyUrl, countryCode: resolvedCc, bounds, prewarm: Boolean(prewarm), force: Boolean(force) });
     if (!res.ok && url && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
       return { ok: true, browserName: '系统默认浏览器', fallback: true };
@@ -2096,6 +2611,7 @@ $s.Save();
 
 app.whenReady().then(() => {
   singboxManager = new SingBoxManager(SINGBOX_BIN_PATH, app.getPath('userData'));
+  mihomoRadarManager = new MihomoRadarManager(MIHOMO_BIN_PATH, app.getPath('userData'));
   chromeDockManager = new ChromeDockManager(app.getPath('userData'), parseProxyInput, PROJECT_ROOT);
   mcpServer = new LocalMcpServer(app.getPath('userData'), {
     listAccounts: async () => {
@@ -2143,6 +2659,9 @@ app.on('before-quit', () => {
   } catch {}
   try {
     singboxManager?.stop();
+  } catch {}
+  try {
+    mihomoRadarManager?.dispose();
   } catch {}
   try {
     mcpServer?.stop();

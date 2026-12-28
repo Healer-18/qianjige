@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Copy, Globe, Languages, MessageSquareText, Plus, Radar, Send, Shield, Sparkles, X } from 'lucide-react';
-import { AccountCategory, AccountItem, ProxyNode } from '../types';
+import { AccountCategory, AccountItem, IpPurityReport, ProxyNode } from '../types';
 import { PLATFORM_PRESETS, PlatformPreset } from '../data/presets';
 import { PlatformIcon } from './PlatformIcon';
 
@@ -541,6 +541,24 @@ export const AccountProxyModal: React.FC<{
   const [countryCode, setCountryCode] = useState('US');
   const [autoTestAndReload, setAutoTestAndReload] = useState(true);
   const [applying, setApplying] = useState(false);
+  const [purityLoading, setPurityLoading] = useState(false);
+  const [purityReport, setPurityReport] = useState<IpPurityReport | null>(null);
+
+  const handleCheckPurity = async () => {
+    if (!account || !window.aihub?.checkIpPurity) return;
+    setPurityLoading(true);
+    try {
+      const res = await window.aihub.checkIpPurity({
+        ip: account.ip && account.ip !== '本地直连' ? account.ip : undefined,
+        partition: account.partition,
+        proxyUrl: account.proxyUrl,
+        forceRefresh: true
+      });
+      setPurityReport(res);
+    } finally {
+      setPurityLoading(false);
+    }
+  };
 
   React.useEffect(() => {
     if (!account) return;
@@ -555,6 +573,7 @@ export const AccountProxyModal: React.FC<{
     }
     setRegionLabel(account.region || '');
     setCountryCode(account.countryCode || 'US');
+    setPurityReport(null);
   }, [account]);
 
   if (!account) return null;
@@ -643,7 +662,43 @@ export const AccountProxyModal: React.FC<{
                 此设置仅作用于「{account.name}」的独立隔离环境，完全不影响其他窗口。
                 {account.ip ? ` 当前实测出口：${account.countryCode || ''} ${account.ip} (${account.latency || 0}ms)` : ''}
               </div>
+              {purityReport && purityReport.ok && (
+                <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                  <span
+                    className={`latency-tag ${(purityReport.riskScore ?? 50) <= 30 ? 'fast' : (purityReport.riskScore ?? 50) < 60 ? 'mid' : 'slow'}`}
+                  >
+                    XBuding 风险 {purityReport.riskScore}/100 · {purityReport.isResidential ? '真家宽' : purityReport.ipType || '未知'}
+                    {purityReport.isNative ? ' · 原生' : ''}
+                  </span>
+                  {purityReport.businessFit?.tiktok && (
+                    <span
+                      className={`latency-tag ${purityReport.businessFit.tiktok.status === 'good' ? 'fast' : purityReport.businessFit.tiktok.status === 'bad' ? 'slow' : 'mid'}`}
+                    >
+                      TK：{purityReport.businessFit.tiktok.status === 'good' ? '推荐' : purityReport.businessFit.tiktok.status === 'bad' ? '不建议' : '一般'}
+                    </span>
+                  )}
+                  {(purityReport.warnings || []).length > 0 && (
+                    <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                      预警：{purityReport.warnings?.slice(0, 3).join(' · ')}
+                    </span>
+                  )}
+                </div>
+              )}
+              {purityReport && !purityReport.ok && (
+                <div style={{ marginTop: 4, fontSize: 11, color: 'var(--danger)' }}>
+                  纯净度检测失败：{purityReport.error}
+                </div>
+              )}
             </div>
+            <button
+              className="btn btn-sm"
+              style={{ flexShrink: 0 }}
+              onClick={handleCheckPurity}
+              disabled={purityLoading}
+              title="通过 ip.xbuding.com 检测当前窗口出口 IP 纯净度"
+            >
+              <Shield size={12} /> {purityLoading ? '检测中...' : '测纯净度'}
+            </button>
           </div>
 
           {/* 方式一：直接填写该窗口专属代理 */}

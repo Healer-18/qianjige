@@ -227,6 +227,150 @@ export interface PersistedAppState {
   metrics: MetricBucket[];
 }
 
+export interface IpPurityReport {
+  ok: boolean;
+  source?: string;
+  ip?: string;
+  countryCode?: string;
+  countryName?: string;
+  city?: string;
+  isp?: string;
+  asn?: string;
+  ipType?: string;
+  isResidential?: boolean;
+  isNative?: boolean;
+  riskScore?: number;
+  purityScore?: number;
+  riskLevel?: string;
+  sharingProfile?: string;
+  dnsblListed?: number;
+  botPct?: number | null;
+  flags?: {
+    isDatacenter: boolean;
+    isVpn: boolean;
+    isProxy: boolean;
+    isTor: boolean;
+    isAbuser: boolean;
+    proxycheckRisk: number | null;
+    proxycheckType: string;
+  };
+  businessFit?: {
+    tiktok: { status: string; reason: string } | null;
+    ai: { status: string; reason: string } | null;
+    streaming: { status: string; reason: string } | null;
+  };
+  riskFactors?: { code: string; label: string; impact: string; delta: number }[];
+  warnings?: string[];
+  detailUrl?: string;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface VpnGateNodeItem {
+  id: string;
+  hostName: string;
+  ip: string;
+  score: number;
+  ping: number;
+  speedMbps: number;
+  countryLong: string;
+  countryShort: string;
+  sessions: number;
+  uptimeHours: number;
+  totalUsers: number;
+  logType: string;
+  operator: string;
+  proto: string;
+  port: number;
+  ovpnBase64: string;
+  directProxyUrl?: string;
+  sourceTag?: string;
+  stability?: 'stable' | 'observing' | 'crowded' | 'gone';
+  stabilityLabel?: string;
+  consecutiveDays?: number;
+  firstSeen?: string;
+  pinned?: boolean;
+  poolStatus?: 'kept' | 'added';
+  sessionLevel: 'low' | 'mid' | 'high';
+  purity: IpPurityReport | null;
+  purityError?: string;
+  warnings: string[];
+  recommended: boolean;
+}
+
+export interface GoneRadarNode {
+  hostName: string;
+  ip: string;
+  countryShort: string;
+  isp: string;
+  lastSeen: string;
+  consecutiveDays: number;
+  stability: 'gone';
+  stabilityLabel: string;
+}
+
+export interface RadarPoolDiff {
+  keptCount: number;
+  addedCount: number;
+  removedCount: number;
+  removedReasons: string[];
+}
+
+export interface VpnGateScanResult {
+  ok: boolean;
+  updatedAt?: number;
+  totalRaw?: number;
+  totalMatchedCountry?: number;
+  filteredOutCrowded?: number;
+  scannedCount?: number;
+  nodes?: VpnGateNodeItem[];
+  gone?: GoneRadarNode[];
+  stabilityCounts?: { stable: number; observing: number; crowded: number; gone: number };
+  diff?: RadarPoolDiff | null;
+  lastDiff?: RadarPoolDiff | null;
+  error?: string;
+}
+
+export interface RadarMapping {
+  id: string;
+  label: string;
+  protocol: 'socks5' | 'http';
+  proxyUrl: string;
+  countryCode: string;
+  region: string;
+  localPort: number;
+  exitIp: string;
+  sessions: number;
+  riskScore: number | null;
+}
+
+export interface RadarConfig {
+  remoteUrl: string;
+  localOvpnDir: string;
+  upstreamProxyUrl: string;
+  startPort: number;
+  targetPlatforms: string[];
+  maxSessions: number;
+  maxRiskScore: number;
+  onlyResidential: boolean;
+  patrolEnabled: boolean;
+  patrolIntervalMin: number;
+  lastPatrolAt: number;
+  lastPatrolSummary: string;
+}
+
+export interface MihomoRadarStatus {
+  installed: boolean;
+  running: boolean;
+  binPath: string;
+  workDir: string;
+  mappings: RadarMapping[];
+  lastError: string;
+  logs: string[];
+  config: RadarConfig;
+  pool?: VpnGateScanResult;
+}
+
 export interface SingBoxMapping {
   nodeId: string;
   label: string;
@@ -315,6 +459,70 @@ export interface AihubBridge {
     latency?: number;
     error?: string;
   }>;
+  checkIpPurity: (params?: {
+    ip?: string;
+    partition?: string;
+    proxyUrl?: string;
+    forceRefresh?: boolean;
+  }) => Promise<IpPurityReport>;
+  scanVpnGate: (params?: {
+    upstreamProxyUrl?: string;
+    countries?: string[];
+    maxSessions?: number;
+    maxRiskScore?: number;
+    onlyResidential?: boolean;
+    tcpOnly?: boolean;
+    scanLimit?: number;
+  }) => Promise<VpnGateScanResult>;
+  exportVpnGateMihomo: (params: {
+    nodes: VpnGateNodeItem[];
+    startPort?: number;
+    upstreamProxyUrl?: string;
+  }) => Promise<{
+    ok: boolean;
+    dir?: string;
+    configPath?: string;
+    batPath?: string;
+    mappings?: RadarMapping[];
+    error?: string;
+  }>;
+  radarGetStatus?: () => Promise<MihomoRadarStatus | null>;
+  radarSaveConfig?: (patch: Partial<RadarConfig>) => Promise<{ ok: boolean; config: RadarConfig; status: MihomoRadarStatus }>;
+  radarPickOvpnDir?: () => Promise<{ ok: boolean; canceled?: boolean; dir?: string }>;
+  radarImportOvpnDir?: (params?: { dirPath?: string; maxRiskScore?: number; maxSessions?: number }) => Promise<VpnGateScanResult & { dirPath?: string }>;
+  radarSyncRemote?: (params: {
+    url: string;
+    upstreamProxyUrl?: string;
+    countries?: string[];
+    maxSessions?: number;
+    maxRiskScore?: number;
+    onlyResidential?: boolean;
+    scanLimit?: number;
+  }) => Promise<VpnGateScanResult>;
+  radarStartMihomo?: (params: {
+    nodes: VpnGateNodeItem[];
+    startPort?: number;
+    upstreamProxyUrl?: string;
+  }) => Promise<{ ok: boolean; mappings?: RadarMapping[]; dir?: string; status: MihomoRadarStatus; error?: string }>;
+  radarStopMihomo?: () => Promise<{ ok: boolean; status: MihomoRadarStatus }>;
+  radarPatrolNow?: () => Promise<{
+    ok: boolean;
+    summary?: string;
+    warnCount?: number;
+    items?: Array<{ label: string; proxyUrl: string; alive: boolean; ip: string; countryCode: string; riskScore: number | null; warnings: string[] }>;
+    status?: MihomoRadarStatus;
+    error?: string;
+  }>;
+  radarRefreshPool?: (params?: {
+    upstreamProxyUrl?: string;
+    countries?: string[];
+    maxSessions?: number;
+    maxRiskScore?: number;
+    onlyResidential?: boolean;
+    targetSize?: number;
+  }) => Promise<VpnGateScanResult>;
+  radarTogglePin?: (params: { id: string }) => Promise<{ ok: boolean; pool: VpnGateScanResult }>;
+  radarRemovePoolNode?: (params: { id: string }) => Promise<{ ok: boolean; pool: VpnGateScanResult }>;
   clearAccountStorage: (params: { partition: string }) => Promise<{ ok: boolean }>;
   fetchSubscription: (params: { url: string }) => Promise<{ ok: boolean; lines?: string[]; error?: string }>;
   getCookies: (params: { partition: string; url?: string }) => Promise<{ ok: boolean; cookies: any[] }>;
@@ -330,8 +538,10 @@ export interface AihubBridge {
   openExternal: (url: string) => Promise<{ ok: boolean }>;
   openInIsolatedChrome: (params: {
     accountId: string;
+    partition?: string;
     url: string;
     proxyUrl?: string;
+    countryCode?: string;
     prewarm?: boolean;
     force?: boolean;
     bounds?: { left?: number; top?: number; x?: number; y?: number; width: number; height: number };
@@ -420,6 +630,21 @@ export interface AihubBridge {
     error?: string;
   }>;
   cancelUpdateDownload: () => Promise<{ ok: boolean }>;
+  onIpAlert: (
+    cb: (payload: {
+      partition: string;
+      kind: 'ip-changed' | 'country-changed' | 'country-mismatch' | 'unreachable' | 'purity-warning' | 'radar-patrol';
+      blocked?: boolean;
+      declared?: string;
+      actual?: string;
+      ip?: string;
+      riskScore?: number;
+      warnings?: string[];
+      from?: { ip: string; loc?: string };
+      to?: { ip: string; loc?: string };
+      at: number;
+    }) => void
+  ) => () => void;
   onUpdateProgress: (
     cb: (payload: {
       stage: 'connecting' | 'downloading' | 'installing' | 'cancelled';

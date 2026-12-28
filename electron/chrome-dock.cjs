@@ -2,6 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { screen } = require('electron');
+const { buildFingerprintForPartition } = require('./fingerprint.cjs');
 
 /**
  * 正版 Chrome / Edge 零延迟 GPU 直通融合引擎
@@ -783,7 +784,7 @@ while ($true) {
     }
   }
 
-  openOrFocus({ accountId, url, proxyUrl, bounds, prewarm = false, force = false }) {
+  openOrFocus({ accountId, url, proxyUrl, countryCode, bounds, prewarm = false, force = false }) {
     const safeId = String(accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
     const targetUrl = url && /^https?:\/\//i.test(url) ? url : 'https://mail.google.com/';
     const profileDir = path.join(this.userDataDir, 'chrome-profiles', safeId);
@@ -853,7 +854,10 @@ while ($true) {
     }
     this.launchingSet.add(accountId);
 
-    // 极速冷启动参数：跳过后台组件更新/同步/扩展扫描/翻译弹窗，保留 100% 正版官方签名与谷歌登录绿灯，冷启速度提升 2~3 倍！
+    const parsed = this.parseProxyInput(proxyUrl);
+    const fp = buildFingerprintForPartition(`persist:${accountId}`, countryCode || 'SYS', { proxyMode: parsed.mode });
+
+    // 极速冷启动参数：跳过后台组件更新/同步/扩展扫描/翻译弹窗，按账号国家设置语言并强制防 WebRTC / DNS 泄漏
     const args = [
       `--user-data-dir=${profileDir}`,
       `--app=${targetUrl}`,
@@ -870,13 +874,24 @@ while ($true) {
       '--metrics-recording-only',
       '--disable-features=Translate,OptimizationGuideModelDownloading,OptimizationHintsFetching,MediaRouter',
       '--disable-quic',
-      '--lang=zh-CN'
+      `--lang=${fp.lang}`
     ];
-    const parsed = this.parseProxyInput(proxyUrl);
     if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
       args.push(`--proxy-server=${parsed.proxyRules}`);
+      args.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
+      // 严禁 Chrome 做本地 DNS 解析，强制所有域名经由代理服务器解析（杜绝 DNS 泄漏）
+      let proxyHost = '';
+      try {
+        proxyHost = new URL(parsed.proxyRules).hostname;
+      } catch {}
+      const excludes = ['127.0.0.1', 'localhost'];
+      if (proxyHost && !excludes.includes(proxyHost)) excludes.push(proxyHost);
+      args.push(`--host-resolver-rules=MAP * ~NOTFOUND , ${excludes.map((h) => `EXCLUDE ${h}`).join(' , ')}`);
     } else if (parsed.mode === 'direct') {
       args.push('--no-proxy-server');
+      args.push('--force-webrtc-ip-handling-policy=default_public_interface_only');
+    } else {
+      args.push('--force-webrtc-ip-handling-policy=default_public_interface_only');
     }
 
     try {

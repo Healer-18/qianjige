@@ -167,7 +167,7 @@ export const ApprovalSentinelView: React.FC<Props> = ({
                   >
                     <span style={{ fontWeight: 700, minWidth: 96 }}>{acc.name}</span>
                     <span style={{ color: 'var(--text-secondary)' }}>
-                      {fp ? `${fp.timezone} · ${fp.lang} · ${fp.hardwareConcurrency}核` : '加载中...'}
+                      {fp ? `${fp.timezone || '跟随本机'} · ${fp.lang} · ${fp.hardwareConcurrency}核` : '加载中...'}
                     </span>
                     <span className="latency-tag fast">WebRTC防护 · 噪点#{fp?.canvasNoiseSeed ?? 1}</span>
                   </div>

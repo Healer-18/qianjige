@@ -1,21 +1,13 @@
-// 零阻塞轻量级防检测、中文优先与宽屏水平滚动增强预加载脚本（彻底移除同步 IPC，保证多窗口秒开秒刷新）
+// 防关联指纹注入 + 宽屏水平滚动增强预加载脚本
+// 指纹由主进程按账号(partition)生成，这里每个页面只同步取一次（内存查表，微秒级），在页面脚本执行前注入主世界。
 (() => {
   try {
-    Object.defineProperty(navigator, 'webdriver', {
-      get: () => undefined,
-      configurable: true
-    });
-  } catch {}
-
-  try {
-    Object.defineProperty(navigator, 'language', {
-      get: () => 'zh-CN',
-      configurable: true
-    });
-    Object.defineProperty(navigator, 'languages', {
-      get: () => Object.freeze(['zh-CN', 'zh', 'en']),
-      configurable: true
-    });
+    const { ipcRenderer, webFrame } = require('electron');
+    const { buildInjectionScript } = require('./fingerprint.cjs');
+    const fp = ipcRenderer.sendSync('fingerprint:get-self');
+    if (fp) {
+      webFrame.executeJavaScript(buildInjectionScript(fp)).catch(() => {});
+    }
   } catch {}
 
   // 支持 Shift + 鼠标滚轮左右平移宽屏页面（如抖音创作者中心、B站创作中心等），并在页面内容超出窗口宽度时自动允许底部横向滚动条

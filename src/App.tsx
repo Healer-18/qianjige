@@ -160,8 +160,10 @@ export default function App() {
         try {
           const res = await window.aihub?.openInIsolatedChrome({
             accountId: acc.id,
+            partition: acc.partition,
             url: 'https://mail.google.com/',
             proxyUrl: acc.proxyUrl,
+            countryCode: acc.countryCode,
             prewarm: true
           });
           if (res?.ok) {
@@ -195,6 +197,34 @@ export default function App() {
     };
     setState((prev) => ({ ...prev, approvals: [item, ...(prev.approvals || [])].slice(0, 40) }));
   }, []);
+
+  // 出口 IP 监控告警：专属代理漂移 / 国家不符 / 掉线 / 纯净度与雷达巡检预警
+  const ipAlertAccountsRef = useRef<AccountItem[]>([]);
+  ipAlertAccountsRef.current = state.accounts;
+  useEffect(() => {
+    const off = window.aihub?.onIpAlert?.((p) => {
+      const acc = ipAlertAccountsRef.current.find((a) => a.partition === p.partition);
+      const name = acc?.name || p.partition;
+      let text = '';
+      if (p.kind === 'country-changed') {
+        text = `【已熔断】「${name}」出口国家从 ${p.from?.loc || '?'} 变成 ${p.to?.loc || '?'}，网络已切断。请检查代理后重新应用。`;
+      } else if (p.kind === 'ip-changed') {
+        text = `「${name}」出口 IP 变了：${p.from?.ip} → ${p.to?.ip}（国家未变）`;
+      } else if (p.kind === 'country-mismatch') {
+        text = `「${name}」环境设为 ${p.declared}，但实际出口在 ${p.actual}（${p.ip}），请修正国家或更换 IP`;
+      } else if (p.kind === 'purity-warning') {
+        const w = (p.warnings || []).slice(0, 3).join(' / ');
+        text = `【纯净度预警】「${name}」出口 ${p.ip} XBuding 风险分 ${p.riskScore ?? '?'}/100${w ? `（${w}）` : ''}，不建议登录主力号`;
+      } else if (p.kind === 'radar-patrol') {
+        text = `【家宽雷达定时巡检预警】${(p.warnings || []).join('；')}`;
+      } else {
+        text = `「${name}」专属代理连续 3 次探测失败，请检查代理是否在线`;
+      }
+      notify(text);
+      recordApprovalAudit('网络告警', text);
+    });
+    return () => off?.();
+  }, [notify, recordApprovalAudit]);
 
   useEffect(() => {
     if (!window.matchMedia) return;
@@ -2228,6 +2258,60 @@ export default function App() {
               onTestAllAccounts={testAllAccounts}
               onSmartRepairAll={smartRepairAllNetworks}
               onApplySingBoxMappings={handleApplySingBoxMappings}
+              onApplyRadarMappings={async (mappings, targetPlatforms) => {
+                if (!mappings || mappings.length === 0) return;
+                const newNodes: ProxyNode[] = mappings.map((m) => ({
+                  id: m.id,
+                  label: m.label,
+                  protocol: m.protocol,
+                  proxyUrl: m.proxyUrl,
+                  region: m.region,
+                  countryCode: m.countryCode,
+                  status: 'untested',
+                  source: 'port-range'
+                }));
+                const newUrls = new Set(newNodes.map((n) => n.proxyUrl));
+                const targetSet = new Set(targetPlatforms || []);
+                let assignIdx = 0;
+                const assignedAccounts: AccountItem[] = [];
+                const nextAccounts = state.accounts.map((acc) => {
+                  if (targetSet.size === 0 || !targetSet.has(acc.platform)) return acc;
+                  const chosen = mappings[assignIdx % mappings.length];
+                  assignIdx++;
+                  const updated: AccountItem = {
+                    ...acc,
+                    proxyUrl: chosen.proxyUrl,
+                    proxyNodeId: chosen.id,
+                    countryCode: chosen.countryCode && chosen.countryCode !== 'AUTO' ? chosen.countryCode : acc.countryCode,
+                    region: chosen.region || acc.region
+                  };
+                  assignedAccounts.push(updated);
+                  return updated;
+                });
+
+                for (const acc of assignedAccounts) {
+                  await window.aihub?.applyProxy({
+                    partition: acc.partition,
+                    proxyUrl: acc.proxyUrl,
+                    userAgent: acc.userAgent,
+                    countryCode: acc.countryCode
+                  });
+                }
+
+                setState((prev) => ({
+                  ...prev,
+                  proxies: [...newNodes, ...prev.proxies.filter((p) => !newUrls.has(p.proxyUrl))],
+                  accounts: assignedAccounts.length > 0 ? nextAccounts : prev.accounts
+                }));
+
+                if (assignedAccounts.length > 0) {
+                  notify(
+                    `家宽雷达已启动 ${mappings.length} 条端口，并已自动分配给 ${assignedAccounts.length} 个「${Array.from(targetSet).join(' / ')}」账号（时区与指纹已同步）`
+                  );
+                } else {
+                  notify(`家宽雷达已启动 ${mappings.length} 条独立端口并加入代理池`);
+                }
+              }}
               onDetachWindow={() => window.aihub?.openDetachedWindow({ tab: 'proxy', title: '全局代理池' })}
               onNotify={notify}
             />
