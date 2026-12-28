@@ -159,25 +159,20 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     }
     if (${autoSubmit ? 'true' : 'false'}) {
-      setTimeout(() => {
-        // 优先尝试找紧邻的发送按钮（适配 Muse / ChatGPT / DeepSeek / Claude / Kimi / 豆包）
-        const scope = el.closest('form') || el.parentElement?.parentElement?.parentElement || document;
-        const sendBtn = Array.from(scope.querySelectorAll('button, [role="button"]')).find((b) => {
-          if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-          const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
-          if (b.getAttribute('type') === 'submit') return true;
-          return /send|submit|发送|提交|arrow-up/.test(label);
-        });
-        if (sendBtn) {
-          sendBtn.click();
-        } else {
-          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-          el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-          el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        }
-      }, 200);
+      const scope = el.closest('form') || el.parentElement?.parentElement?.parentElement || document;
+      const sendBtn = Array.from(scope.querySelectorAll('button, [role="button"]')).find((b) => {
+        if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+        const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+        if (b.getAttribute('type') === 'submit') return true;
+        return /send|submit|发送|提交|arrow-up/.test(label);
+      });
+      if (sendBtn) {
+        setTimeout(() => { try { sendBtn.click(); } catch {} }, 120);
+        return 'clicked';
+      }
+      return 'need-enter';
     }
-    return true;
+    return 'filled';
   })();`;
 }
 
@@ -1361,8 +1356,19 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     const handle: WebviewHandle = {
       injectPrompt: async (text, autoSubmit = false) => {
         try {
-          const ok = await wv.executeJavaScript(buildInjectScript(text, autoSubmit));
-          return Boolean(ok);
+          const res = await wv.executeJavaScript(buildInjectScript(text, autoSubmit));
+          if (!res) return false;
+          // 使用 Electron 原生受信任键盘事件触发真实回车，彻底解决 Muse / React / ProseMirror 忽略合成 KeyboardEvent 的问题！
+          if (autoSubmit && res === 'need-enter') {
+            setTimeout(() => {
+              try {
+                wv.sendInputEvent?.({ type: 'keyDown', keyCode: 'Return' });
+                wv.sendInputEvent?.({ type: 'char', keyCode: 'Return' });
+                wv.sendInputEvent?.({ type: 'keyUp', keyCode: 'Return' });
+              } catch {}
+            }, 140);
+          }
+          return true;
         } catch {
           return false;
         }
@@ -1385,13 +1391,29 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
               '[class*="assistant"]',
               '[class*="message-content"]',
               '[class*="markdown"]',
+              '[class*="message-bubble"]',
+              '[class*="chat-message"]',
+              '[class*="msg-content"]',
               'article'
             ];
             for (const sel of selectors) {
               const nodes = Array.from(document.querySelectorAll(sel));
               for (let i = nodes.length - 1; i >= 0; i--) {
                 const t = (nodes[i].innerText || '').trim();
-                if (t.length >= 12) return t.slice(0, 1500);
+                if (t.length >= 2 && !/^(复制|重试|回复|点赞|踩|Copy|Retry)$/i.test(t)) {
+                  return t.slice(0, 1500);
+                }
+              }
+            }
+            // 兜底：从 main 区域读取最后一条有意义的对话回复块（适配 Muse 等无标准 markdown 类名的前端）
+            const main = document.querySelector('main') || document.body;
+            if (main) {
+              const blocks = Array.from(main.querySelectorAll('p, [class*="text"], [class*="content"]'));
+              for (let i = blocks.length - 1; i >= 0; i--) {
+                const el = blocks[i];
+                if (el.closest('nav, aside, header, footer, form, textarea, [contenteditable="true"]')) continue;
+                const t = (el.innerText || '').trim();
+                if (t.length >= 2 && t.length <= 1500) return t;
               }
             }
             return '';

@@ -912,8 +912,8 @@ export default function App() {
                 if (stableTicks >= 1) return;
               }
             } catch {}
-            if (attempt < 15) {
-              setTimeout(() => { poll(attempt + 1); }, 2200);
+            if (attempt < 24) {
+              setTimeout(() => { poll(attempt + 1); }, 1000);
             } else if (!lastSeen) {
               setState((prev) => ({
                 ...prev,
@@ -932,7 +932,7 @@ export default function App() {
               }));
             }
           };
-          setTimeout(() => { poll(0); }, 2400);
+          setTimeout(() => { poll(0); }, 900);
         }
       };
 

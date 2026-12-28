@@ -1221,11 +1221,14 @@ function registerIpcHandlers() {
         payload = { model: mdl, messages: fullMsgs };
       }
 
-      const callOnce = async (targetModel) => {
+      const callOnce = async (targetModel, fastNoThink = false) => {
         let ep = endpoint;
         let bodyObj = payload;
         if (provider === 'gemini') {
           ep = `${cleanBase}/models/${encodeURIComponent(targetModel)}:generateContent`;
+          if (fastNoThink && /2\.5/.test(targetModel)) {
+            bodyObj = { ...payload, generationConfig: { thinkingConfig: { thinkingBudget: 0 } } };
+          }
         } else if (provider !== 'anthropic') {
           bodyObj = { ...payload, model: targetModel };
         }
@@ -1243,19 +1246,22 @@ function registerIpcHandlers() {
         return { resp: r, rawText: txt, data: js, usedModel: targetModel };
       };
 
-      let result = await callOnce(mdl);
+      let result = await callOnce(mdl, false);
       let switchedFrom = '';
-      // Gemini 高峰拥堵（503/429）时自动无缝切流至高稳极速模型 gemini-2.5-flash，彻底避免 503 报错失败！
+      // Gemini 高峰拥堵（503/429/404）时自动多级秒切高稳快模型（关闭深度思考，0.8~1.5 秒极速回复！）
       if (
         provider === 'gemini' &&
         !result.resp.ok &&
-        (result.resp.status === 503 || result.resp.status === 429) &&
-        mdl !== 'gemini-2.5-flash'
+        (result.resp.status === 503 || result.resp.status === 429 || result.resp.status === 404)
       ) {
-        const retryRes = await callOnce('gemini-2.5-flash');
-        if (retryRes.resp.ok) {
-          switchedFrom = mdl;
-          result = retryRes;
+        const fallbacks = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter((m) => m !== mdl);
+        for (const fb of fallbacks) {
+          const retryRes = await callOnce(fb, true);
+          if (retryRes.resp.ok) {
+            switchedFrom = mdl;
+            result = retryRes;
+            break;
+          }
         }
       }
 
