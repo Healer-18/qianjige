@@ -1,8 +1,8 @@
 {
   "version": "2.1.6",
-  "title": "千机阁 v2.1.6 · 深度防关联指纹实装 + 内置纯净家宽雷达（Mihomo 静默托管/XBuding 纯净度/固定池优胜劣汰）",
+  "title": "千机阁 v2.1.6 · 深度防关联指纹实装 + 内置纯净家宽雷达与多国智能跳板",
   "publishedAt": "2026-12-28",
-  "notes": "### 千机阁 v2.1.6 重大网络与防关联升级（无感覆盖更新，100% 保留登录态与设置）\n\n- **深度防关联指纹真正注入生效**：按账号分区与出口国家通过 CDP + 预加载脚本统一覆盖时区（含美洲/日韩/欧洲/拉美墨西哥与哥伦比亚）、语言与 `Accept-Language` 请求头、UA 与 `Sec-CH-UA` Client Hints、确定性 Canvas/WebGL/Audio 指纹（同号稳定、异号防关联且 `toString()` 保持原生特征）与 WebRTC 防泄漏策略（代理窗口强制 `disable_non_proxied_udp`）\n- **堵住代理直连与 DNS 泄漏 + 异常熔断**：海外独立代理取消国内绕过清单防止关联域名走本地 IP 泄漏；Chrome 融合窗同步支持按国家 `--lang`、WebRTC 防泄漏与 `--host-resolver-rules` 杜绝本地 DNS 泄漏；新增出口 IP 监控（每 3 分钟巡检），出口国家变化立即自动熔断断网并写入风控审计日志\n- **内置「纯净家宽雷达」与 Mihomo 多端口静默托管**：集成主流 12 国低并发筛选、跨天稳定性四档（长期稳定 / 观察中 / 拥挤风险 / 已掉线）、固定家宽池持久化（切页/重启不丢）与「符合留用、掉线或变脏自动更替」机制，支持一键静默起端口并定向分配给 TikTok / 谷歌邮箱等指定平台\n- **内嵌 XBuding（ip.xbuding.com/proxies）纯净度体检与预警**：代理池支持全员一键测纯净度、单窗口独立测纯净度、内嵌 `ip.xbuding.com/proxies` 工作台与高风险/高并发红标预警；同步修复打包后 `sing-box` 内核路径无法识别问题",
+  "notes": "### 千机阁 v2.1.6 重大网络与防关联升级（无感覆盖更新，100% 保留登录态与设置）\n\n- **深度防关联指纹真正注入生效**：按账号分区与出口国家通过 CDP + 预加载脚本统一覆盖时区（含美洲/日韩/欧洲/拉美墨西哥与哥伦比亚）、语言与 `Accept-Language` 请求头、UA 与 `Sec-CH-UA` Client Hints、确定性 Canvas/WebGL/Audio 指纹（同号稳定、异号防关联且 `toString()` 保持原生特征）与 WebRTC 防泄漏策略（代理窗口强制 `disable_non_proxied_udp`）\n- **堵住代理直连与 DNS 泄漏 + 异常熔断**：海外独立代理取消国内绕过清单防止关联域名走本地 IP 泄漏；Chrome 融合窗同步支持按国家 `--lang`、WebRTC 防泄漏与 `--host-resolver-rules` 杜绝本地 DNS 泄漏；新增出口 IP 监控（每 3 分钟巡检），出口国家变化立即自动熔断断网并写入风控审计日志\n- **内置「纯净家宽雷达」+ SoftEther 握手兼容修复 + 多国智能跳板**：\n  - 内置静默托管 Mihomo 多端口引擎与 SoftEther OpenVPN 协议兼容垫片，彻底解决 TCP 握手死锁超时并支持隧道内远程 DNS 解析\n  - 全量并发握手初筛（仅保留真实握得通的活节点）+ 固定家宽池持久化（切页/重启不丢）+ 优胜劣汰自动更替 + 跨天稳定性四档追踪\n  - 内置 `sing-box` 多国跳板联动：自动按目标国家就近配对跳板（日韩走日、美墨走美、欧走欧/新），美日韩多国家宽同时稳连、不受外部代理切换影响，且重启后自动静默恢复\n- **内嵌 XBuding（ip.xbuding.com）纯净度体检与严格推荐筛选**：支持全员/单窗口纯净度检测与精确 `/ip/<IP>` 详查页，严控推荐门槛（自动剔除有滥用记录、被标代理/VPN 与非 TikTok 推荐节点）；同步修复打包后 `sing-box` 内核路径识别问题并升级代理池一键智能联动",
   "releaseUrl": "https://github.com/Healer-18/qianjige-release/releases/tag/v2.1.6",
   "downloads": {
     "win": "https://github.com/Healer-18/qianjige-release/releases/download/v2.1.6/QianJiGe-Setup-2.1.6.exe",
