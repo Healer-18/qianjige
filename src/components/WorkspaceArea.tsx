@@ -216,11 +216,13 @@ const EXTRACT_ENGLISH_SCRIPT = String.raw`(() => {
     return result;
   };
 
-  // 判断是否为需要翻译的英文片段（排除纯数字/代码标识符/网址/邮箱/已有中文）
+  // 判断是否为需要翻译的英文片段（排除纯数字/代码标识符/网址/邮箱；同时支持中英混排且以英文为主的商品标题，如 TikTok Shop / Amazon 商品名）
   const shouldTranslate = (s) => {
     if (!s || s.length < 2 || s.length > 360) return false;
-    if (/[\u4e00-\u9fa5]/.test(s)) return false;
-    if (!/[A-Za-z]{2,}/.test(s)) return false;
+    const enCount = (s.match(/[A-Za-z]/g) || []).length;
+    if (enCount < 2) return false;
+    const zhCount = (s.match(/[\u4e00-\u9fa5]/g) || []).length;
+    if (zhCount > 0 && !(enCount >= 10 && enCount >= zhCount * 3)) return false;
     if (BRAND_KEEP.test(s)) return false;
     if (/^[a-z0-9]+_[a-z0-9_]+$/.test(s)) return false;
     if (/^(https?:\/\/|www\.|mailto:|@)/i.test(s)) return false;
@@ -1197,13 +1199,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const [domReady, setDomReady] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [translating, setTranslating] = useState(false);
-  const translatingRef = useRef(false);
+  const translatingMapRef = useRef<WeakMap<object, boolean>>(new WeakMap());
   const autoChineseRef = useRef(autoChinese);
   autoChineseRef.current = autoChinese;
 
-  const translateCurrentPage = useCallback(async (onlyIfDirty = false) => {
-    const wv = webviewRef.current;
-    if (!wv || !window.aihub || translatingRef.current) return;
+  // 通用全页流式翻译执行器：同时服务主窗口 webview 与「返回原列表」子页覆盖层 webview，确保打开任意页面/子页/滚动加载内容均 100% 丝滑全中文化！
+  const translateWebview = useCallback(async (wv: any, onlyIfDirty = false, showSpinner = false) => {
+    if (!wv || !window.aihub || translatingMapRef.current.get(wv)) return;
     try {
       const curUrl = (wv.getURL?.() || '').toLowerCase();
       // 跳过原生中文登录认证页（如 Google 账号登录页），避免干扰输入表单与验证码流程
@@ -1215,8 +1217,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     } catch {
       return;
     }
-    translatingRef.current = true;
-    setTranslating(true);
+    translatingMapRef.current.set(wv, true);
+    if (showSpinner) setTranslating(true);
     try {
       await wv.executeJavaScript(INSTALL_TRANSLATE_OBSERVER_SCRIPT).catch(() => {});
       const extracted: { texts: string[]; visibleCount: number; totalNodes: number; hasMore: boolean } =
@@ -1250,12 +1252,22 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     } catch {
       // 忽略页面跳转期间的瞬时取消
     } finally {
-      translatingRef.current = false;
-      setTranslating(false);
+      translatingMapRef.current.set(wv, false);
+      if (showSpinner) setTranslating(false);
     }
   }, []);
 
-  // 手动打开「自动中文:开」时立刻对当前已加载网页执行全页流式翻译
+  const translateCurrentPage = useCallback(
+    async (onlyIfDirty = false) => {
+      if (subWebviewRef.current) {
+        await translateWebview(subWebviewRef.current, onlyIfDirty, !onlyIfDirty);
+      }
+      await translateWebview(webviewRef.current, onlyIfDirty, !onlyIfDirty);
+    },
+    [translateWebview]
+  );
+
+  // 手动打开「自动中文:开」时立刻对当前主页面与子页面执行全页流式翻译
   useEffect(() => {
     if (autoChinese && domReady && !hidden) {
       translateCurrentPage(false);
@@ -1447,7 +1459,17 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       setLoadError(e.errorDescription || '页面连接超时或需要代理');
     };
 
+    const onInPageNav = () => {
+      if (autoChineseRef.current) {
+        clearTimeout(autoTimer);
+        autoTimer = setTimeout(() => {
+          translateWebview(wv, false, false);
+        }, 220);
+      }
+    };
+
     wv.addEventListener('did-start-loading', onDidStart);
+    wv.addEventListener('did-navigate-in-page', onInPageNav);
     wv.addEventListener('dom-ready', onDomReady);
     wv.addEventListener('did-stop-loading', onDidStop);
     wv.addEventListener('will-navigate', onWillNavigate);
@@ -1459,6 +1481,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       if (usagePollTimer) clearInterval(usagePollTimer);
       onRegisterHandle(account.id, null);
       wv.removeEventListener('did-start-loading', onDidStart);
+      wv.removeEventListener('did-navigate-in-page', onInPageNav);
       wv.removeEventListener('dom-ready', onDomReady);
       wv.removeEventListener('did-stop-loading', onDidStop);
       wv.removeEventListener('will-navigate', onWillNavigate);
@@ -1871,6 +1894,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                   {subpageUrl}
                 </span>
               </div>
+              <button
+                className="mini-icon-btn"
+                title="立即把当前子页英文翻译为简体中文"
+                onClick={() => translateWebview(subWebviewRef.current, false, true)}
+              >
+                <Languages size={12} color="#2563eb" />
+              </button>
               <button className="mini-icon-btn" title="在系统浏览器打开" onClick={() => window.aihub?.openExternal(subpageUrl)}>
                 <ExternalLink size={12} />
               </button>
@@ -1884,8 +1914,22 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                   subWebviewRef.current = el;
                   if (el && !el.__qjSubBound) {
                     el.__qjSubBound = true;
+                    const triggerSubTranslate = (delay: number) => {
+                      if (!autoChineseRef.current) return;
+                      clearTimeout(el.__qjSubTimer);
+                      el.__qjSubTimer = setTimeout(() => {
+                        translateWebview(el, false, false);
+                      }, delay);
+                    };
                     el.addEventListener('dom-ready', () => {
                       try { el.setZoomFactor(subZoom); } catch {}
+                      triggerSubTranslate(120);
+                    });
+                    el.addEventListener('did-stop-loading', () => {
+                      triggerSubTranslate(180);
+                    });
+                    el.addEventListener('did-navigate-in-page', () => {
+                      triggerSubTranslate(220);
                     });
                   }
                 }}
