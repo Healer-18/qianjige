@@ -1252,13 +1252,39 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('radar:startMihomo', async (_e, { nodes, startPort, upstreamProxyUrl } = {}) => {
+    const up = upstreamProxyUrl || 'http://127.0.0.1:7890';
     mihomoRadarManager.saveConfig({
       startPort: startPort || 10801,
-      upstreamProxyUrl: upstreamProxyUrl || 'http://127.0.0.1:7890'
+      upstreamProxyUrl: up
     });
-    const res = await mihomoRadarManager.startWithNodes({ nodes, startPort, upstreamProxyUrl });
-    if (res.ok) applyPatrolSchedule();
-    return res;
+    const res = await mihomoRadarManager.startWithNodes({ nodes, startPort, upstreamProxyUrl: up });
+    if (!res.ok) return res;
+    applyPatrolSchedule();
+    // 立即对每个本地端口做真实端到端出口连通实测，绝不分配死端口
+    const check = await mihomoRadarManager.verifyActiveMappings({
+      sessionModule: session,
+      parseProxyInput,
+      fetchViaSession,
+      upstreamProxyUrl: up
+    });
+    return {
+      ...res,
+      mappings: check.mappings,
+      verifiedMappings: check.verifiedMappings,
+      diagnosis: check.diagnosis,
+      status: mihomoRadarManager.getStatus()
+    };
+  });
+
+  ipcMain.handle('radar:verifyMappings', async () => {
+    const up = mihomoRadarManager.patrolConfig?.upstreamProxyUrl || 'http://127.0.0.1:7890';
+    const check = await mihomoRadarManager.verifyActiveMappings({
+      sessionModule: session,
+      parseProxyInput,
+      fetchViaSession,
+      upstreamProxyUrl: up
+    });
+    return { ok: true, ...check, status: mihomoRadarManager.getStatus() };
   });
 
   ipcMain.handle('radar:stopMihomo', () => {
@@ -2612,6 +2638,7 @@ $s.Save();
 app.whenReady().then(() => {
   singboxManager = new SingBoxManager(SINGBOX_BIN_PATH, app.getPath('userData'));
   mihomoRadarManager = new MihomoRadarManager(MIHOMO_BIN_PATH, app.getPath('userData'));
+  mihomoRadarManager.autoRestoreIfNeeded();
   chromeDockManager = new ChromeDockManager(app.getPath('userData'), parseProxyInput, PROJECT_ROOT);
   mcpServer = new LocalMcpServer(app.getPath('userData'), {
     listAccounts: async () => {

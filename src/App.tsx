@@ -373,7 +373,12 @@ export default function App() {
             };
           }
           if (acc.proxyUrl && acc.proxyUrl !== 'system://' && acc.proxyUrl !== 'direct://') {
-            const check = await window.aihub!.checkLocalProxyAlive({ proxyUrl: acc.proxyUrl });
+            let check = await window.aihub!.checkLocalProxyAlive({ proxyUrl: acc.proxyUrl });
+            // 若是内置雷达/sing-box 端口（10801-10899 / 45001-45099），开机时多等 1.2s 再复查一次，避免刚启动未就绪就误重置
+            if (!check.alive && /127\.0\.0\.1:(108\d\d|450\d\d)/.test(acc.proxyUrl)) {
+              await new Promise((r) => setTimeout(r, 1200));
+              check = await window.aihub!.checkLocalProxyAlive({ proxyUrl: acc.proxyUrl });
+            }
             if (!check.alive) {
               return {
                 ...acc,
@@ -2304,12 +2309,16 @@ export default function App() {
                   accounts: assignedAccounts.length > 0 ? nextAccounts : prev.accounts
                 }));
 
+                // 分配完立刻为目标账号跑一次真实出口 IP 测速，让账号行立刻亮出实测 IP 与延迟
                 if (assignedAccounts.length > 0) {
                   notify(
-                    `家宽雷达已启动 ${mappings.length} 条端口，并已自动分配给 ${assignedAccounts.length} 个「${Array.from(targetSet).join(' / ')}」账号（时区与指纹已同步）`
+                    `已将 ${mappings.length} 条实测可用家宽分配给 ${assignedAccounts.length} 个「${Array.from(targetSet).join(' / ')}」账号，正在刷新实测出口 IP...`
                   );
+                  assignedAccounts.forEach((acc, i) => {
+                    window.setTimeout(() => testSingleAccount(acc.id), 300 + i * 350);
+                  });
                 } else {
-                  notify(`家宽雷达已启动 ${mappings.length} 条独立端口并加入代理池`);
+                  notify(`已启动 ${mappings.length} 条实测可用家宽端口并加入代理池`);
                 }
               }}
               onDetachWindow={() => window.aihub?.openDetachedWindow({ tab: 'proxy', title: '全局代理池' })}

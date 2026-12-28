@@ -58,6 +58,7 @@ contextBridge.exposeInMainWorld('aihub', {
   radarImportOvpnDir: (params) => ipcRenderer.invoke('radar:importOvpnDir', params),
   radarSyncRemote: (params) => ipcRenderer.invoke('radar:syncRemote', params),
   radarStartMihomo: (params) => ipcRenderer.invoke('radar:startMihomo', params),
+  radarVerifyMappings: () => ipcRenderer.invoke('radar:verifyMappings'),
   radarStopMihomo: () => ipcRenderer.invoke('radar:stopMihomo'),
   radarPatrolNow: () => ipcRenderer.invoke('radar:patrolNow'),
   radarRefreshPool: (params) => ipcRenderer.invoke('radar:refreshPool', params),

@@ -91,11 +91,12 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
   const [patrolling, setPatrolling] = useState(false);
 
   // 扫描结果 & 四档过滤 & 勾选
-  const [busyMode, setBusyMode] = useState<'idle' | 'oneclick' | 'scan' | 'start'>('idle');
+  const [busyMode, setBusyMode] = useState<'idle' | 'oneclick' | 'scan' | 'start' | 'verify'>('idle');
   const [scanResult, setScanResult] = useState<VpnGateScanResult | null>(null);
   const [stabFilter, setStabFilter] = useState<StabilityFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [targetPlatforms, setTargetPlatforms] = useState<string[]>(['TikTok']);
+  const [tunnelDiagnosis, setTunnelDiagnosis] = useState('');
 
   // ===== 内嵌 XBuding 工作台 =====
   const [showEmbeddedWeb, setShowEmbeddedWeb] = useState(false);
@@ -250,12 +251,18 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
         upstreamProxyUrl: upstreamProxy.trim()
       });
       if (startRes?.status) setRadarStatus(startRes.status);
-      if (!startRes?.ok || !startRes.mappings) {
+      setTunnelDiagnosis(startRes?.diagnosis || '');
+      if (!startRes?.ok) {
         onNotify(startRes?.error || '内置家宽引擎启动失败');
         return;
       }
+      const goodMappings = startRes.verifiedMappings || [];
+      if (goodMappings.length === 0) {
+        onNotify(startRes.diagnosis || '家宽隧道均未通过真实连通实测，未修改你的账号代理（请查看红色诊断提示）');
+        return;
+      }
       if (onApplyRadarMappings) {
-        await onApplyRadarMappings(startRes.mappings, targetPlatforms);
+        await onApplyRadarMappings(goodMappings, targetPlatforms);
         onAfterAssignPlatforms?.(targetPlatforms);
       }
     } finally {
@@ -338,16 +345,22 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
         upstreamProxyUrl: upstreamProxy.trim()
       });
       if (res.status) setRadarStatus(res.status);
-      if (!res.ok || !res.mappings) {
+      setTunnelDiagnosis(res.diagnosis || '');
+      if (!res.ok) {
         onNotify(res.error || '内置家宽引擎启动失败');
         return;
       }
+      const goodMappings = res.verifiedMappings || [];
+      if (goodMappings.length === 0) {
+        onNotify(res.diagnosis || '所选节点均未通过真实连通实测，已跳过绑定以免账号断网（请看上方红色诊断）');
+        return;
+      }
       if (onApplyRadarMappings) {
-        await onApplyRadarMappings(res.mappings, assignToTargets ? targetPlatforms : []);
+        await onApplyRadarMappings(goodMappings, assignToTargets ? targetPlatforms : []);
         if (assignToTargets) onAfterAssignPlatforms?.(targetPlatforms);
       } else {
         onAddProxies(
-          res.mappings.map((m) => ({
+          goodMappings.map((m) => ({
             id: m.id,
             label: m.label,
             protocol: m.protocol,
@@ -359,6 +372,25 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
           }))
         );
       }
+    } finally {
+      setBusyMode('idle');
+    }
+  };
+
+  const handleVerifyActivePorts = async () => {
+    if (!window.aihub?.radarVerifyMappings || busyMode !== 'idle') return;
+    setBusyMode('verify');
+    try {
+      const res = await window.aihub.radarVerifyMappings();
+      if (res.status) setRadarStatus(res.status);
+      setTunnelDiagnosis(res.diagnosis || '');
+      const okCnt = (res.verifiedMappings || []).length;
+      const totCnt = (res.mappings || []).length;
+      onNotify(
+        okCnt > 0
+          ? `实测完成：${okCnt}/${totCnt} 条家宽端口真实连通可用`
+          : res.diagnosis || `实测完成：0/${totCnt} 条连通，请检查前置代理`
+      );
     } finally {
       setBusyMode('idle');
     }
@@ -594,33 +626,72 @@ export const PurityAndVpnGatePanel: React.FC<Props> = ({
           )}
         </div>
 
-        {/* 当前已生效的家宽本地端口对照条（支持一键复制 socks5://127.0.0.1:10801） */}
+        {/* 红色真实诊断提示（当 OpenVPN 隧道被前置代理拦截时直接告诉用户原因与两步解法） */}
+        {tunnelDiagnosis && (
+          <div
+            style={{
+              padding: '9px 11px',
+              borderRadius: 9,
+              background: 'rgba(220, 38, 38, 0.09)',
+              border: '1px solid rgba(220, 38, 38, 0.35)',
+              color: 'var(--danger)',
+              fontSize: 11.5,
+              lineHeight: 1.55,
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 7
+            }}
+          >
+            <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>{tunnelDiagnosis}</div>
+          </div>
+        )}
+
+        {/* 当前已映射的家宽本地端口实测状态条（只标绿真正测通的端口，绝不虚报） */}
         {radarStatus?.running && (radarStatus.mappings || []).length > 0 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px dashed var(--border)' }}>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--success)' }}>已生效家宽端口（点击复制）：</span>
-            {radarStatus.mappings.map((m) => (
-              <button
-                key={m.id}
-                className="btn btn-sm"
-                style={{
-                  fontSize: 11,
-                  padding: '2px 8px',
-                  background: 'var(--success-soft)',
-                  borderColor: 'var(--success)',
-                  color: 'var(--text-primary)',
-                  userSelect: 'text'
-                }}
-                title={`点击复制 ${m.proxyUrl}（出口 ${m.countryCode} ${m.exitIp}）`}
-                onClick={async () => {
-                  await window.aihub?.copyText(m.proxyUrl);
-                  onNotify(`已复制本地家宽端口：${m.proxyUrl}（出口 ${m.countryCode} ${m.exitIp}）`);
-                }}
-              >
-                <Copy size={10} />
-                <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{m.proxyUrl}</span>
-                <span style={{ color: 'var(--text-muted)' }}>→ {m.countryCode} {m.exitIp}</span>
-              </button>
-            ))}
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)' }}>本地家宽端口实测：</span>
+            {radarStatus.mappings.map((m) => {
+              const isOk = m.verified === true;
+              const isFail = m.verified === false;
+              return (
+                <button
+                  key={m.id}
+                  className="btn btn-sm"
+                  style={{
+                    fontSize: 11,
+                    padding: '2px 8px',
+                    background: isOk ? 'var(--success-soft)' : isFail ? 'rgba(220,38,38,0.1)' : 'var(--bg-card)',
+                    borderColor: isOk ? 'var(--success)' : isFail ? 'var(--danger)' : 'var(--border)',
+                    color: 'var(--text-primary)',
+                    userSelect: 'text'
+                  }}
+                  title={isFail ? `实测失败：${m.verifyError || '握手超时'}` : `点击复制 ${m.proxyUrl}`}
+                  onClick={async () => {
+                    await window.aihub?.copyText(m.proxyUrl);
+                    onNotify(`已复制：${m.proxyUrl}`);
+                  }}
+                >
+                  <Copy size={10} />
+                  <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>{m.proxyUrl}</span>
+                  <span style={{ color: isOk ? 'var(--success)' : isFail ? 'var(--danger)' : 'var(--text-muted)' }}>
+                    {isOk
+                      ? `✅ ${m.verifiedCountry || m.countryCode} ${m.verifiedIp || m.exitIp} (${m.latencyMs}ms)`
+                      : isFail
+                        ? `❌ ${m.verifyError || '握手超时'}`
+                        : `→ ${m.countryCode} ${m.exitIp}`}
+                  </span>
+                </button>
+              );
+            })}
+            <button
+              className="btn btn-sm"
+              style={{ fontSize: 11, padding: '2px 8px' }}
+              disabled={busyMode !== 'idle'}
+              onClick={handleVerifyActivePorts}
+            >
+              <Activity size={11} /> {busyMode === 'verify' ? '实测中...' : '一键实测连通'}
+            </button>
           </div>
         )}
       </div>

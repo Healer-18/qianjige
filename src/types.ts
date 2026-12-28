@@ -342,6 +342,11 @@ export interface RadarMapping {
   exitIp: string;
   sessions: number;
   riskScore: number | null;
+  verified?: boolean;
+  verifiedIp?: string;
+  verifiedCountry?: string;
+  latencyMs?: number | null;
+  verifyError?: string;
 }
 
 export interface RadarConfig {
@@ -503,7 +508,22 @@ export interface AihubBridge {
     nodes: VpnGateNodeItem[];
     startPort?: number;
     upstreamProxyUrl?: string;
-  }) => Promise<{ ok: boolean; mappings?: RadarMapping[]; dir?: string; status: MihomoRadarStatus; error?: string }>;
+  }) => Promise<{
+    ok: boolean;
+    mappings?: RadarMapping[];
+    verifiedMappings?: RadarMapping[];
+    diagnosis?: string;
+    dir?: string;
+    status: MihomoRadarStatus;
+    error?: string;
+  }>;
+  radarVerifyMappings?: () => Promise<{
+    ok: boolean;
+    mappings?: RadarMapping[];
+    verifiedMappings?: RadarMapping[];
+    diagnosis?: string;
+    status: MihomoRadarStatus;
+  }>;
   radarStopMihomo?: () => Promise<{ ok: boolean; status: MihomoRadarStatus }>;
   radarPatrolNow?: () => Promise<{
     ok: boolean;

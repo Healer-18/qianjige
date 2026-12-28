@@ -563,6 +563,7 @@ class MihomoRadarManager {
     this.workDir = path.join(userDataDir, 'vpngate-mihomo');
     this.configFile = path.join(userDataDir, 'radar-config.json');
     this.poolFile = path.join(userDataDir, 'radar-pool.json');
+    this.activeFile = path.join(userDataDir, 'radar-active.json');
     this.proc = null;
     this.running = false;
     this.mappings = [];
@@ -960,13 +961,101 @@ class MihomoRadarManager {
         if (!settled && this.proc === child && child.exitCode === null) {
           settled = true;
           this.running = true;
+          try {
+            fs.writeFileSync(this.activeFile, JSON.stringify({ mappings: allMappings, configPath: exp.configPath, savedAt: Date.now() }, null, 2), 'utf8');
+          } catch {}
           resolve({ ok: true, mappings: allMappings, dir: exp.dir, status: this.getStatus() });
         }
       }, 1500);
     });
   }
 
-  stop() {
+  // 软件重启后自动静默拉起上次运行中的家宽端口，防止重启后 TikTok 等账号被重置回系统代理
+  autoRestoreIfNeeded() {
+    try {
+      if (this.running || !this.isInstalled() || !fs.existsSync(this.activeFile)) return false;
+      const saved = JSON.parse(fs.readFileSync(this.activeFile, 'utf8'));
+      if (!saved?.configPath || !fs.existsSync(saved.configPath) || !Array.isArray(saved.mappings) || saved.mappings.length === 0) {
+        return false;
+      }
+      const child = spawn(this.binPath, ['-d', this.workDir, '-f', saved.configPath], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      this.proc = child;
+      this.mappings = saved.mappings;
+      this.running = true;
+      child.on('exit', () => {
+        if (this.proc === child) {
+          this.running = false;
+          this.proc = null;
+        }
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 对每一条已映射端口做真实端到端连通实测（绝不给账号分配不通的死端口！）
+  async verifyActiveMappings({ sessionModule, parseProxyInput, fetchViaSession, upstreamProxyUrl = 'http://127.0.0.1:7890' }) {
+    const list = this.mappings || [];
+    if (list.length === 0) return { mappings: [], verifiedMappings: [], diagnosis: '' };
+
+    const tested = await runPool(list, 4, async (m) => {
+      const start = Date.now();
+      try {
+        const ses = sessionModule.fromPartition(`temp:verify-port-${m.localPort || m.id}`);
+        const parsed = parseProxyInput(m.proxyUrl);
+        if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+          await ses.setProxy({ mode: 'fixed_servers', proxyRules: parsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+        const trace = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 8000);
+        const ip = (trace.body.match(/^ip=(.+)$/m) || [])[1]?.trim() || '';
+        const loc = (trace.body.match(/^loc=(.+)$/m) || [])[1]?.trim() || '';
+        if (ip) {
+          return { ...m, verified: true, verifiedIp: ip, verifiedCountry: loc, latencyMs: Math.max(1, Date.now() - start), verifyError: '' };
+        }
+        return { ...m, verified: false, verifiedIp: '', verifiedCountry: '', latencyMs: null, verifyError: '无出口响应' };
+      } catch (e) {
+        return { ...m, verified: false, verifiedIp: '', verifiedCountry: '', latencyMs: null, verifyError: e?.message || '握手超时' };
+      }
+    });
+
+    this.mappings = tested;
+    const verifiedMappings = tested.filter((m) => m.verified);
+    let diagnosis = '';
+
+    if (verifiedMappings.length === 0 && tested.length > 0) {
+      // 探测前置代理出口，给出精准可执行的中文排查建议
+      let upHint = upstreamProxyUrl;
+      try {
+        const upSes = sessionModule.fromPartition('temp:verify-upstream');
+        const upParsed = parseProxyInput(upstreamProxyUrl);
+        if (upParsed.mode === 'fixed_servers' && upParsed.proxyRules) {
+          await upSes.setProxy({ mode: 'fixed_servers', proxyRules: upParsed.proxyRules, proxyBypassRules: 'localhost,127.0.0.1,<local>' });
+        }
+        const upTrace = await fetchViaSession(upSes, 'https://www.cloudflare.com/cdn-cgi/trace', 5000);
+        const upIp = (upTrace.body.match(/^ip=(.+)$/m) || [])[1]?.trim() || '';
+        const upLoc = (upTrace.body.match(/^loc=(.+)$/m) || [])[1]?.trim() || '';
+        if (upIp) upHint = `${upstreamProxyUrl}（当前出口 ${upLoc} ${upIp}）`;
+      } catch {
+        upHint = `${upstreamProxyUrl}（前置代理未联通）`;
+      }
+      diagnosis = `全部 ${tested.length} 条家宽隧道真实握手均超时！原因：当前前置代理 ${upHint} 拦截了 OpenVPN 握手。请：① 在 Clash 中切到「日本/新加坡节点 + 全局模式」后点重试；② 或直接在下方「智能订阅/代理联动」粘贴机场订阅链接，用内置 sing-box 秒分独立端口（不走 OpenVPN，立刻可用）。`;
+    } else if (verifiedMappings.length > 0) {
+      try {
+        if (fs.existsSync(this.activeFile)) {
+          const prev = JSON.parse(fs.readFileSync(this.activeFile, 'utf8'));
+          fs.writeFileSync(this.activeFile, JSON.stringify({ ...prev, mappings: tested }, null, 2), 'utf8');
+        }
+      } catch {}
+    }
+
+    return { mappings: tested, verifiedMappings, diagnosis };
+  }
+
+  stop(clearSaved = true) {
     if (this.proc) {
       try {
         this.proc.kill();
@@ -974,6 +1063,11 @@ class MihomoRadarManager {
       this.proc = null;
     }
     this.running = false;
+    if (clearSaved) {
+      try {
+        if (fs.existsSync(this.activeFile)) fs.unlinkSync(this.activeFile);
+      } catch {}
+    }
     return this.getStatus();
   }
 
@@ -982,7 +1076,8 @@ class MihomoRadarManager {
       clearInterval(this.patrolTimer);
       this.patrolTimer = null;
     }
-    this.stop();
+    // 退出千机阁时仅停止进程，保留 radar-active.json 以便下次打开自动恢复家宽端口
+    this.stop(false);
   }
 }
 

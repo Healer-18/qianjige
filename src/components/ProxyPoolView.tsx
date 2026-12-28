@@ -123,6 +123,7 @@ export const ProxyPoolView: React.FC<Props> = ({
   const [portProtocol, setPortProtocol] = useState<'http' | 'socks5'>('http');
   const [regionFilter, setRegionFilter] = useState('ALL');
   const [platformGroupFilter, setPlatformGroupFilter] = useState('ALL');
+  const [showManualTools, setShowManualTools] = useState(false);
   const [sbStatus, setSbStatus] = useState<SingBoxStatus | null>(null);
   const [sbLoading, setSbLoading] = useState(false);
   const [purityMap, setPurityMap] = useState<Record<string, IpPurityReport>>({});
@@ -241,11 +242,37 @@ export const ProxyPoolView: React.FC<Props> = ({
     [proxies, regionFilter]
   );
 
-  const handleFetchSubscription = async () => {
-    if (!subUrl.trim() || !window.aihub) return;
+  // 一键智能联动：粘贴机场订阅链接 -> 自动拉取节点 + 自动启动 sing-box 拆本地端口(45001+) 并入池；
+  // 若用户贴的是单个代理（socks5:// / http:// / ip:port:user:pass），直接智能识别入池并可立即测纯净度，绝不报错！
+  const handleFetchSubscription = async (autoStartSingBox = true) => {
+    const raw = subUrl.trim();
+    if (!raw || !window.aihub) return;
+
+    // 1) 智能识别：用户贴的是直接代理地址（而不是订阅链接）
+    const isDirectProxy =
+      /^socks5?:\/\//i.test(raw) ||
+      /^https?:\/\/[^/\s]+@[^/\s]+:\d+\/?$/i.test(raw) ||
+      /^https?:\/\/(\d{1,3}\.){3}\d{1,3}:\d+\/?$/i.test(raw) ||
+      /^[\w.-]+:\d+(:[^:\s]+:[^:\s]+)?$/i.test(raw);
+    if (isDirectProxy) {
+      let normalized = raw;
+      const m4 = raw.match(/^([\w.-]+):(\d+):([^:@\s]+):([^@\s]+)$/);
+      if (m4) {
+        normalized = `socks5://${encodeURIComponent(m4[3])}:${encodeURIComponent(m4[4])}@${m4[1]}:${m4[2]}`;
+      }
+      const parsed = parseProxyLines([normalized], 'manual');
+      if (parsed.length > 0) {
+        onAddProxies(parsed);
+        setSubUrl('');
+        onNotify(`已智能识别为独立代理并加入代理池：${parsed[0].proxyUrl}（可在左侧下拉框直接绑定给任意账号）`);
+      }
+      return;
+    }
+
+    // 2) 机场订阅链接：拉取解析 + 自动联动 sing-box 一键生成本地端口
     setFetchingSub(true);
     try {
-      const res = await window.aihub.fetchSubscription({ url: subUrl.trim() });
+      const res = await window.aihub.fetchSubscription({ url: raw });
       if (!res.ok) {
         onNotify(res.error || '订阅拉取失败');
         return;
@@ -253,10 +280,29 @@ export const ProxyPoolView: React.FC<Props> = ({
       const parsed = parseProxyLines(res.lines || [], 'subscription');
       if (parsed.length === 0) {
         onNotify('已拉取订阅，但未解析到可识别的节点行');
-      } else {
-        onAddProxies(parsed);
-        onNotify(`成功从订阅链接解析出 ${parsed.length} 个节点`);
+        return;
       }
+      onAddProxies(parsed);
+      setSubUrl('');
+
+      if (autoStartSingBox && sbStatus?.installed) {
+        setSbLoading(true);
+        try {
+          const allNodes = [...proxies, ...parsed];
+          const sbRes = await window.aihub.singboxStart({ nodes: allNodes, startPort });
+          setSbStatus(sbRes.status);
+          if (sbRes.ok && sbRes.mappings?.length) {
+            onApplySingBoxMappings?.(sbRes.mappings, false);
+            onNotify(
+              `一键联动完成：从订阅解析 ${parsed.length} 个节点，已自动启动内置 sing-box 开出 ${sbRes.mappings.length} 个本地端口（${startPort} 起）并入池，可直接分配！`
+            );
+            return;
+          }
+        } finally {
+          setSbLoading(false);
+        }
+      }
+      onNotify(`成功从订阅链接解析出 ${parsed.length} 个节点`);
     } finally {
       setFetchingSub(false);
     }
@@ -525,65 +571,82 @@ export const ProxyPoolView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 右栏：订阅链接拉取 + 端口段生成 + 地区筛选节点清单 */}
+        {/* 右栏：一键智能订阅/代理联动 + 节点列表（手动工具默认收起，避免误操作） */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div style={{ fontWeight: 800, fontSize: 13 }}>订阅链接拉取解析（支持 Base64 / 节点清单）</div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ fontWeight: 800, fontSize: 13 }}>⚡ 智能订阅 / 住宅 IP 一键联动（自动解析 + 自动开端口）</div>
+              <button className="btn btn-sm" style={{ fontSize: 11 }} onClick={() => setShowManualTools((v) => !v)}>
+                {showManualTools ? '收起手动工具' : '手动端口/批量导入'}
+              </button>
+            </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 className="input"
                 value={subUrl}
                 onChange={(e) => setSubUrl(e.target.value)}
-                placeholder="粘贴代理订阅链接 https://..."
+                placeholder="粘贴机场订阅链接 https://... 或住宅代理 socks5://user:pass@ip:port"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleFetchSubscription(true);
+                }}
               />
-              <button className="btn btn-primary" onClick={handleFetchSubscription} disabled={fetchingSub || !subUrl.trim()}>
-                <Download size={13} /> {fetchingSub ? '解析中' : '拉取解析'}
+              <button
+                className="btn btn-primary"
+                onClick={() => handleFetchSubscription(true)}
+                disabled={fetchingSub || sbLoading || !subUrl.trim()}
+              >
+                <Download size={13} /> {fetchingSub || sbLoading ? '联动解析中...' : '一键导入并建端口'}
               </button>
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              提示：VLESS/VMess/Trojan 节点可在此查看与按地区归类；浏览器实际走代理需绑定本地客户端监听的 HTTP / SOCKS5 端口（下方可一键批量生成端口段）。
+              • 贴 <strong>机场订阅链接（如 iKuuu 订阅）</strong>：自动解析全部国家节点 + 自动启动内置 sing-box 开出 {startPort}+ 独立本地端口并入池（不走 OpenVPN，最稳最快）；<br />
+              • 贴 <strong>付费住宅 IP（socks5/http/ip:端口:账号:密码）</strong>：自动识别并加入代理池，左侧账号直接选就能用。
             </div>
           </div>
 
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div style={{ fontWeight: 800, fontSize: 13 }}>本地代理端口段一键生成（如 45001 起）</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 8, alignItems: 'end' }}>
-              <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>起始端口</div>
-                <input className="input" type="number" value={startPort} onChange={(e) => setStartPort(Number(e.target.value))} />
+          {showManualTools && (
+            <>
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>本地代理端口段一键生成（如 45001 起）</div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 8, alignItems: 'end' }}>
+                  <div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>起始端口</div>
+                    <input className="input" type="number" value={startPort} onChange={(e) => setStartPort(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>生成数量</div>
+                    <input className="input" type="number" value={portCount} onChange={(e) => setPortCount(Number(e.target.value))} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>本地协议</div>
+                    <select className="select" value={portProtocol} onChange={(e) => setPortProtocol(e.target.value as 'http' | 'socks5')}>
+                      <option value="http">HTTP</option>
+                      <option value="socks5">SOCKS5</option>
+                    </select>
+                  </div>
+                  <button className="btn btn-primary" onClick={handleGeneratePortRange}>
+                    <Plus size={13} /> 生成
+                  </button>
+                </div>
               </div>
-              <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>生成数量</div>
-                <input className="input" type="number" value={portCount} onChange={(e) => setPortCount(Number(e.target.value))} />
-              </div>
-              <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>本地协议</div>
-                <select className="select" value={portProtocol} onChange={(e) => setPortProtocol(e.target.value as 'http' | 'socks5')}>
-                  <option value="http">HTTP</option>
-                  <option value="socks5">SOCKS5</option>
-                </select>
-              </div>
-              <button className="btn btn-primary" onClick={handleGeneratePortRange}>
-                <Plus size={13} /> 生成
-              </button>
-            </div>
-          </div>
 
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontWeight: 800, fontSize: 13 }}>手动批量导入代理（每行 1 条）</div>
-            <textarea
-              className="textarea"
-              rows={3}
-              value={bulkInput}
-              onChange={(e) => setBulkInput(e.target.value)}
-              placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808 或 http://user:pass@ip:port"
-            />
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button className="btn btn-sm" onClick={handleBulkImport} disabled={!bulkInput.trim()}>
-                <Plus size={12} /> 加入代理池
-              </button>
-            </div>
-          </div>
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>手动批量导入代理（每行 1 条）</div>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  value={bulkInput}
+                  onChange={(e) => setBulkInput(e.target.value)}
+                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808 或 http://user:pass@ip:port"
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button className="btn btn-sm" onClick={handleBulkImport} disabled={!bulkInput.trim()}>
+                    <Plus size={12} /> 加入代理池
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
