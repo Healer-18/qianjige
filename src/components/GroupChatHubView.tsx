@@ -167,7 +167,7 @@ export const GroupChatHubView: React.FC<Props> = ({
 
   const [msgInput, setMsgInput] = useState('');
   const [mentionId, setMentionId] = useState<string | null>(null);
-  const [autoSubmit, setAutoSubmit] = useState(false);
+  const [autoSubmit, setAutoSubmit] = useState(true);
   const [pulling, setPulling] = useState(false);
   const [renamingGroup, setRenamingGroup] = useState(false);
   const [renameText, setRenameText] = useState('');

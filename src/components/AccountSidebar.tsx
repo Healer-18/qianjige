@@ -538,28 +538,48 @@ export const AccountSidebar: React.FC<Props> = ({
                                 ? acc.quotaPercent > 25
                                   ? 'var(--success-soft)'
                                   : 'var(--warning-soft)'
-                                : acc.quotaRemaining === '已登录'
-                                  ? 'var(--success-soft)'
-                                  : 'var(--bg-panel-2)',
+                                : acc.category === 'ai' && acc.connMode === 'protocol'
+                                  ? acc.apiConfig?.apiKey
+                                    ? 'var(--success-soft)'
+                                    : 'var(--warning-soft)'
+                                  : acc.quotaRemaining === '已登录'
+                                    ? 'var(--success-soft)'
+                                    : 'var(--bg-panel-2)',
                             color:
                               typeof acc.quotaPercent === 'number'
                                 ? acc.quotaPercent > 25
                                   ? 'var(--success)'
                                   : 'var(--warning)'
-                                : acc.quotaRemaining === '已登录'
-                                  ? 'var(--success)'
-                                  : 'var(--text-muted)',
+                                : acc.category === 'ai' && acc.connMode === 'protocol'
+                                  ? acc.apiConfig?.apiKey
+                                    ? 'var(--success)'
+                                    : 'var(--warning)'
+                                  : acc.quotaRemaining === '已登录'
+                                    ? 'var(--success)'
+                                    : 'var(--text-muted)',
                             fontWeight: 700
                           }}
-                          title={acc.quotaSyncedAt ? `上次同步：${acc.quotaSyncedAt}${acc.quotaResetAt ? ` · ${acc.quotaResetAt}` : ''}` : '登录后自动同步，或点顶部「同步」手动刷新'}
+                          title={
+                            acc.category === 'ai' && acc.connMode === 'protocol'
+                              ? acc.apiConfig?.apiKey
+                                ? `官方 API 协议已就绪（模型：${acc.apiConfig.model || '默认'}），可在工作台或群聊中直接对话`
+                                : '请点击该账号填入官方 API Key'
+                              : acc.quotaSyncedAt
+                                ? `上次同步：${acc.quotaSyncedAt}${acc.quotaResetAt ? ` · ${acc.quotaResetAt}` : ''}`
+                                : '登录后自动同步，或点顶部「同步」手动刷新'
+                          }
                         >
-                          {typeof acc.quotaPercent === 'number'
-                            ? `可用 ${acc.quotaPercent}%`
-                            : acc.quotaRemaining === '已登录'
-                              ? '已登录 · 正常'
-                              : acc.quotaRemaining === '未登录'
-                                ? '尚未登录'
-                                : '登录后自动同步'}
+                          {acc.category === 'ai' && acc.connMode === 'protocol'
+                            ? acc.apiConfig?.apiKey
+                              ? `⚡ 协议已连接`
+                              : '待填 API Key'
+                            : typeof acc.quotaPercent === 'number'
+                              ? `可用 ${acc.quotaPercent}%`
+                              : acc.quotaRemaining === '已登录'
+                                ? '已登录 · 正常'
+                                : acc.quotaRemaining === '未登录'
+                                  ? '尚未登录'
+                                  : '登录后自动同步'}
                         </span>
                         {acc.quotaRemaining && acc.quotaRemaining !== '已登录' && acc.quotaRemaining !== '未登录' && (
                           <span

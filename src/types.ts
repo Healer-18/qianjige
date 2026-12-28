@@ -350,6 +350,7 @@ export interface AihubBridge {
   closeDockedChrome?: (params: { accountId: string }) => Promise<{ ok: boolean }>;
   protocolChat?: (params: {
     partition?: string;
+    proxyUrl?: string;
     provider: AiApiProvider;
     baseUrl: string;
     apiKey: string;

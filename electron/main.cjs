@@ -1139,7 +1139,7 @@ function registerIpcHandlers() {
   });
 
   // AI 专属「⚡ 协议」官方 API 直连通道（支持 Gemini / OpenAI / DeepSeek / Claude / Grok / Kimi / 豆包 / 通义千问，自动复用该账号独立代理）
-  ipcMain.handle('ai:protocolChat', async (_e, { partition, provider, baseUrl, apiKey, model, systemPrompt, messages = [] }) => {
+  ipcMain.handle('ai:protocolChat', async (_e, { partition, proxyUrl, provider, baseUrl, apiKey, model, systemPrompt, messages = [] }) => {
     const start = Date.now();
     const key = String(apiKey || '').trim();
     const mdl = String(model || '').trim();
@@ -1148,9 +1148,21 @@ function registerIpcHandlers() {
     if (!mdl) return { ok: false, error: '请先选择或填写模型 ID' };
     if (!cleanBase) return { ok: false, error: '请先填写 API 接口地址' };
 
-    const ses = partition ? session.fromPartition(partition) : session.defaultSession;
+    // 关键修复：若账号走「跟随系统代理」(system:// 或未配独立代理)，直接使用 session.defaultSession 确保 100% 走通系统代理不挂起；
+    // 若配置了独立代理/直连，先实时给该隔离分区应用代理规则后再发起请求！
+    const parsedProxy = parseProxyInput(proxyUrl);
+    let ses = session.defaultSession;
+    if (partition && parsedProxy.mode !== 'system') {
+      try {
+        await applyProxyToPartition(partition, proxyUrl);
+        ses = session.fromPartition(partition);
+      } catch {
+        ses = session.defaultSession;
+      }
+    }
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90000);
+    const timer = setTimeout(() => controller.abort(), 55000);
 
     try {
       let endpoint = '';
@@ -1160,11 +1172,21 @@ function registerIpcHandlers() {
       if (provider === 'gemini') {
         endpoint = `${cleanBase}/models/${encodeURIComponent(mdl)}:generateContent`;
         headers['x-goog-api-key'] = key;
+        // 合并连续相同角色消息（Gemini 官方接口要求 user / model 交替，避免多次发消息后报错或异常）
+        const normalizedContents = [];
+        for (const m of messages) {
+          const role = m.role === 'assistant' ? 'model' : 'user';
+          const text = String(m.content || '').trim();
+          if (!text) continue;
+          const last = normalizedContents[normalizedContents.length - 1];
+          if (last && last.role === role) {
+            last.parts[0].text += `\n${text}`;
+          } else {
+            normalizedContents.push({ role, parts: [{ text }] });
+          }
+        }
         payload = {
-          contents: messages.map((m) => ({
-            role: m.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: String(m.content || '') }]
-          })),
+          contents: normalizedContents,
           ...(systemPrompt && systemPrompt.trim()
             ? { systemInstruction: { parts: [{ text: systemPrompt.trim() }] } }
             : {})
@@ -1199,17 +1221,45 @@ function registerIpcHandlers() {
         payload = { model: mdl, messages: fullMsgs };
       }
 
-      const resp = await ses.fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-      const rawText = await resp.text();
-      let data = null;
-      try {
-        data = JSON.parse(rawText);
-      } catch {}
+      const callOnce = async (targetModel) => {
+        let ep = endpoint;
+        let bodyObj = payload;
+        if (provider === 'gemini') {
+          ep = `${cleanBase}/models/${encodeURIComponent(targetModel)}:generateContent`;
+        } else if (provider !== 'anthropic') {
+          bodyObj = { ...payload, model: targetModel };
+        }
+        const r = await ses.fetch(ep, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(bodyObj),
+          signal: controller.signal
+        });
+        const txt = await r.text();
+        let js = null;
+        try {
+          js = JSON.parse(txt);
+        } catch {}
+        return { resp: r, rawText: txt, data: js, usedModel: targetModel };
+      };
+
+      let result = await callOnce(mdl);
+      let switchedFrom = '';
+      // Gemini 高峰拥堵（503/429）时自动无缝切流至高稳极速模型 gemini-2.5-flash，彻底避免 503 报错失败！
+      if (
+        provider === 'gemini' &&
+        !result.resp.ok &&
+        (result.resp.status === 503 || result.resp.status === 429) &&
+        mdl !== 'gemini-2.5-flash'
+      ) {
+        const retryRes = await callOnce('gemini-2.5-flash');
+        if (retryRes.resp.ok) {
+          switchedFrom = mdl;
+          result = retryRes;
+        }
+      }
+
+      const { resp, rawText, data, usedModel } = result;
 
       if (!resp.ok) {
         const apiErr = data?.error?.message || data?.message || rawText.slice(0, 180) || `HTTP ${resp.status}`;
@@ -1222,13 +1272,19 @@ function registerIpcHandlers() {
         if (resp.status === 429) {
           return { ok: false, error: `请求频率超限或额度不足（429）：${apiErr}` };
         }
+        if (resp.status === 503) {
+          return { ok: false, error: `官方模型高峰拥堵（503）：${apiErr}（建议在协议配置中切为 gemini-2.5-flash）` };
+        }
         return { ok: false, error: `接口返回错误（HTTP ${resp.status}）：${apiErr}` };
       }
 
       let reply = '';
       if (provider === 'gemini') {
         const parts = data?.candidates?.[0]?.content?.parts || [];
-        reply = parts.map((p) => p?.text || '').join('').trim();
+        // 优先过滤思考模型的内部 thought 段落，仅返回正式回答正文
+        const visibleParts = parts.filter((p) => !p?.thought && typeof p?.text === 'string');
+        const chosen = visibleParts.length > 0 ? visibleParts : parts;
+        reply = chosen.map((p) => p?.text || '').join('').trim();
       } else if (provider === 'anthropic') {
         const blocks = data?.content || [];
         reply = blocks.filter((b) => b?.type === 'text').map((b) => b.text || '').join('').trim();
@@ -1241,10 +1297,15 @@ function registerIpcHandlers() {
         return { ok: false, error: '模型返回了空内容，请检查模型名称或稍后重试' };
       }
 
-      return { ok: true, reply, latencyMs: Date.now() - start };
+      return {
+        ok: true,
+        reply,
+        latencyMs: Date.now() - start,
+        usedModel: switchedFrom ? `${usedModel} (原模型拥堵自动切流)` : usedModel
+      };
     } catch (err) {
       if (err?.name === 'AbortError') {
-        return { ok: false, error: '请求超时（90秒），请检查该账号的独立代理或网络连通性' };
+        return { ok: false, error: '请求超时（55秒），请检查代理网络或切换更快的模型（如 gemini-2.5-flash）' };
       }
       return { ok: false, error: `网络连接失败：${err?.message || '请检查该账号代理设置'}` };
     } finally {

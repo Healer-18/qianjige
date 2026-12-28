@@ -242,6 +242,7 @@ export const ProtocolChatPane: React.FC<Props> = ({
       try {
         const res = await window.aihub.protocolChat({
           partition: account.partition,
+          proxyUrl: account.proxyUrl,
           provider: cfg.provider,
           baseUrl: cfg.baseUrl,
           apiKey: cfg.apiKey,
@@ -286,11 +287,8 @@ export const ProtocolChatPane: React.FC<Props> = ({
   // 注册与内嵌浏览器完全一致的句柄：让群聊中心、拆单台、协作流、批次任务、创作工作台 100% 自动派活并拉取最新回复！
   useEffect(() => {
     const handle: WebviewHandle = {
-      injectPrompt: async (text, autoSubmit = true) => {
-        if (!autoSubmit) {
-          setInputText(text);
-          return true;
-        }
+      injectPrompt: async (text) => {
+        // 协议模式直接发官方 API，不受网页版 autoSubmit 限制，确保群聊/协作/拆单 100% 必回
         return sendMessageCore(text);
       },
       readQuotaInfo: async () => ({

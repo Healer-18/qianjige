@@ -109,19 +109,35 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
     const text = ${safe};
     const candidates = [
       'textarea[placeholder]',
-      'textarea',
       'div[contenteditable="true"][role="textbox"]',
       'div[contenteditable="true"]',
+      'textarea',
       'input[type="text"]'
     ];
     let el = null;
+    // 1. 优先找当前可见且有尺寸的输入框
     for (const sel of candidates) {
       const list = Array.from(document.querySelectorAll(sel));
       el = list.find(node => {
+        if (node.disabled || node.readOnly) return false;
         const rect = node.getBoundingClientRect();
-        return rect.width > 80 && rect.height > 18 && !node.disabled;
+        return rect.width > 80 && rect.height > 18;
       });
       if (el) break;
+    }
+    // 2. 兜底：在「群聊」标签页时工作台处于 display:none，此时 getBoundingClientRect 为 0x0，按非隐藏属性精准定位聊天输入框！
+    if (!el) {
+      for (const sel of candidates) {
+        const list = Array.from(document.querySelectorAll(sel));
+        el = list.find(node => {
+          if (node.disabled || node.readOnly) return false;
+          if (node.getAttribute('aria-hidden') === 'true') return false;
+          const ph = (node.getAttribute('placeholder') || node.getAttribute('aria-label') || '').toLowerCase();
+          if (ph.includes('search') || ph.includes('搜索') || ph.includes('email') || ph.includes('密码')) return false;
+          return true;
+        });
+        if (el) break;
+      }
     }
     if (!el) return false;
     el.focus();
@@ -133,13 +149,33 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
-      el.innerText = text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+      try {
+        document.execCommand('selectAll', false);
+        const inserted = document.execCommand('insertText', false, text);
+        if (!inserted) el.innerText = text;
+      } catch {
+        el.innerText = text;
+      }
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     }
     if (${autoSubmit ? 'true' : 'false'}) {
       setTimeout(() => {
-        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      }, 160);
+        // 优先尝试找紧邻的发送按钮（适配 Muse / ChatGPT / DeepSeek / Claude / Kimi / 豆包）
+        const scope = el.closest('form') || el.parentElement?.parentElement?.parentElement || document;
+        const sendBtn = Array.from(scope.querySelectorAll('button, [role="button"]')).find((b) => {
+          if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+          if (b.getAttribute('type') === 'submit') return true;
+          return /send|submit|发送|提交|arrow-up/.test(label);
+        });
+        if (sendBtn) {
+          sendBtn.click();
+        } else {
+          el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+          el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+          el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        }
+      }, 200);
     }
     return true;
   })();`;
