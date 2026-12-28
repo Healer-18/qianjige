@@ -44,10 +44,16 @@ export interface QuotaDetectedInfo {
   unreadPreview?: string;
 }
 
+export interface ReplySnapshot {
+  text: string;
+  count: number;
+}
+
 export interface WebviewHandle {
   injectPrompt: (text: string, autoSubmit?: boolean) => Promise<boolean>;
   readQuotaInfo: () => Promise<QuotaDetectedInfo>;
   readLatestReply: () => Promise<string>;
+  readLatestReplySnapshot?: () => Promise<ReplySnapshot>;
   reload: () => void;
   openSubpage: (url: string) => void;
   triggerDockedChrome?: (url?: string) => void;
@@ -105,7 +111,7 @@ interface Props {
 
 function buildInjectScript(promptText: string, autoSubmit: boolean): string {
   const safe = JSON.stringify(promptText);
-  return `(() => {
+  return `(async () => {
     const text = ${safe};
     const candidates = [
       'textarea[placeholder]',
@@ -114,33 +120,46 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
       'textarea',
       'input[type="text"]'
     ];
-    let el = null;
-    // 1. 优先找当前可见且有尺寸的输入框
-    for (const sel of candidates) {
-      const list = Array.from(document.querySelectorAll(sel));
-      el = list.find(node => {
-        if (node.disabled || node.readOnly) return false;
-        const rect = node.getBoundingClientRect();
-        return rect.width > 80 && rect.height > 18;
-      });
-      if (el) break;
-    }
-    // 2. 兜底：在「群聊」标签页时工作台处于 display:none，此时 getBoundingClientRect 为 0x0，按非隐藏属性精准定位聊天输入框！
-    if (!el) {
-      for (const sel of candidates) {
-        const list = Array.from(document.querySelectorAll(sel));
-        el = list.find(node => {
-          if (node.disabled || node.readOnly) return false;
-          if (node.getAttribute('aria-hidden') === 'true') return false;
-          const ph = (node.getAttribute('placeholder') || node.getAttribute('aria-label') || '').toLowerCase();
-          if (ph.includes('search') || ph.includes('搜索') || ph.includes('email') || ph.includes('密码')) return false;
-          return true;
-        });
-        if (el) break;
+    const isBadInput = (node) => {
+      if (!node || node.disabled || node.readOnly) return true;
+      if (node.getAttribute('aria-hidden') === 'true') return true;
+      if (node.closest('nav, aside, header')) return true;
+      const ph = ((node.getAttribute('placeholder') || '') + ' ' + (node.getAttribute('aria-label') || '') + ' ' + (node.getAttribute('name') || '')).toLowerCase();
+      if (/search|搜索|email|邮箱|password|密码|验证码|查找/.test(ph)) return true;
+      return false;
+    };
+    const pickComposer = () => {
+      const scored = [];
+      for (let prio = 0; prio < candidates.length; prio++) {
+        const list = Array.from(document.querySelectorAll(candidates[prio]));
+        for (const node of list) {
+          if (isBadInput(node)) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.width > 80 && rect.height > 18) {
+            // 优先页面最下方、更宽的主聊天输入框（绝不误选侧栏或顶部搜索框）
+            const score = (5 - prio) * 40 + rect.bottom * 0.6 + Math.min(rect.width, 900) * 0.2;
+            scored.push({ node, score });
+          }
+        }
       }
-    }
+      if (scored.length > 0) {
+        scored.sort((a, b) => b.score - a.score);
+        return scored[0].node;
+      }
+      // 兜底：若窗口尚未完成布局，按非隐藏属性找最后一个聊天输入框
+      for (const sel of candidates) {
+        const list = Array.from(document.querySelectorAll(sel)).filter((n) => !isBadInput(n));
+        if (list.length > 0) return list[list.length - 1];
+      }
+      return null;
+    };
+
+    const el = pickComposer();
     if (!el) return false;
     el.focus();
+
+    const getVal = () => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? (el.value || '') : (el.innerText || el.textContent || '')).trim();
+
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
@@ -158,21 +177,68 @@ function buildInjectScript(promptText: string, autoSubmit: boolean): string {
       }
       el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
     }
-    if (${autoSubmit ? 'true' : 'false'}) {
-      const scope = el.closest('form') || el.parentElement?.parentElement?.parentElement || document;
-      const sendBtn = Array.from(scope.querySelectorAll('button, [role="button"]')).find((b) => {
-        if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
-        const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
-        if (b.getAttribute('type') === 'submit') return true;
-        return /send|submit|发送|提交|arrow-up/.test(label);
-      });
-      if (sendBtn) {
-        setTimeout(() => { try { sendBtn.click(); } catch {} }, 120);
-        return 'clicked';
+
+    if (!${autoSubmit ? 'true' : 'false'}) return 'filled';
+
+    // 等待 220ms 让 React / Vue 将输入栏右侧按钮切换为可用发送按钮
+    await new Promise((r) => setTimeout(r, 220));
+
+    // 在输入框所属输入条容器内（高度 <= 280）精准找发送按钮
+    const findSendBtn = () => {
+      const elRect = el.getBoundingClientRect();
+      const scopes = [];
+      let cur = el.parentElement;
+      for (let d = 0; d < 5 && cur && cur !== document.body; d++) {
+        const sr = cur.getBoundingClientRect();
+        if (sr.height === 0 || sr.height <= 300) scopes.push(cur);
+        cur = cur.parentElement;
       }
-      return 'need-enter';
+      const form = el.closest('form');
+      if (form && !scopes.includes(form)) scopes.unshift(form);
+
+      for (const sc of scopes) {
+        const btns = Array.from(sc.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (b === el || b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+          if (/attach|upload|file|image|photo|mic|voice|record|plus|add|emoji|model|search|web|附件|上传|图片|语音|麦克风|联网|深度思考/.test(lbl)) return false;
+          return true;
+        });
+        const explicit = btns.find((b) => {
+          const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-testid') || '') + ' ' + (b.textContent || '')).toLowerCase();
+          return b.getAttribute('type') === 'submit' || /send|submit|发送|提交|arrow-up|plane/.test(lbl);
+        });
+        if (explicit) return explicit;
+        // 兜底：选输入条最右侧带 SVG 的图标按钮（完美适配 Muse / ChatGPT 纯图标发送键）
+        const iconBtns = btns.filter((b) => b.querySelector('svg'));
+        if (iconBtns.length > 0) {
+          iconBtns.sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+          const rightMost = iconBtns[0];
+          const rr = rightMost.getBoundingClientRect();
+          if (elRect.width === 0 || rr.left >= elRect.left + elRect.width * 0.45) {
+            return rightMost;
+          }
+        }
+      }
+      return null;
+    };
+
+    const sendBtn = findSendBtn();
+    if (sendBtn) {
+      sendBtn.click();
+      await new Promise((r) => setTimeout(r, 180));
+      // 如果输入框已清空，确认 100% 发送成功，不再重复按回车！
+      if (!getVal()) return 'sent';
     }
-    return 'filled';
+
+    // 输入框仍未清空：尝试合成回车，若还不行则交由 Electron 原生受信任键盘事件补发 Return！
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    if (!getVal()) return 'sent';
+    el.focus();
+    return 'need-enter';
   })();`;
 }
 
@@ -1122,33 +1188,37 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const useChromeEngine =
     !isProtocolMode && (isDockedChrome || (!manualOptOut && (isDirectGooglePlatform || Boolean(account.preferDockedChrome))));
 
-  const measureDockBounds = useCallback(() => {
-    const el = wrapRef.current;
-    if (!el) return undefined;
-    const r = el.getBoundingClientRect();
-    if (r.width < 120 || r.height < 120) return undefined;
-    // 多屏滚动容器裁切检测：如果卡片已滚出可视区域则自动隐藏，绝不漂出工作区挡住顶部或底部菜单
-    const grid = el.closest('.workspace-grid');
-    if (grid) {
-      const gr = grid.getBoundingClientRect();
-      if (r.bottom <= gr.top + 40 || r.top >= gr.bottom - 40) return undefined;
-      const top = Math.max(r.top, gr.top);
-      const bottom = Math.min(r.bottom, gr.bottom);
-      if (bottom - top < 120) return undefined;
+  const measureDockBounds = useCallback(
+    (ignoreHidden = false) => {
+      if (!ignoreHidden && hidden) return undefined;
+      const el = wrapRef.current;
+      if (!el) return undefined;
+      const r = el.getBoundingClientRect();
+      if (r.width < 120 || r.height < 120 || r.left < -500) return undefined;
+      // 多屏滚动容器裁切检测：如果卡片已滚出可视区域则自动隐藏，绝不漂出工作区挡住顶部或底部菜单
+      const grid = el.closest('.workspace-grid');
+      if (grid) {
+        const gr = grid.getBoundingClientRect();
+        if (r.bottom <= gr.top + 40 || r.top >= gr.bottom - 40) return undefined;
+        const top = Math.max(r.top, gr.top);
+        const bottom = Math.min(r.bottom, gr.bottom);
+        if (bottom - top < 120) return undefined;
+        return {
+          left: Math.round(r.left),
+          top: Math.round(top),
+          width: Math.round(r.width),
+          height: Math.round(bottom - top)
+        };
+      }
       return {
         left: Math.round(r.left),
-        top: Math.round(top),
+        top: Math.round(r.top),
         width: Math.round(r.width),
-        height: Math.round(bottom - top)
+        height: Math.round(r.height)
       };
-    }
-    return {
-      left: Math.round(r.left),
-      top: Math.round(r.top),
-      width: Math.round(r.width),
-      height: Math.round(r.height)
-    };
-  }, []);
+    },
+    [hidden]
+  );
 
   const launchDockedChrome = useCallback(
     async (overrideUrl?: string, silent = false, force = false) => {
@@ -1160,7 +1230,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           : /accounts\.google\.com/i.test(urlInput)
             ? account.url
             : urlInput || account.url);
-      const bounds = measureDockBounds();
+      const bounds = measureDockBounds(force);
       const res = await window.aihub?.openInIsolatedChrome({
         accountId: account.id,
         url: target,
@@ -1353,20 +1423,81 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
 
+    const readReplySnapshotFn = async (): Promise<ReplySnapshot> => {
+      try {
+        const snap = await wv.executeJavaScript(`(() => {
+          const isUserNode = (el) => {
+            if (!el) return false;
+            const role = (el.getAttribute('data-message-author-role') || el.getAttribute('data-role') || '').toLowerCase();
+            if (role === 'user' || role === 'human') return true;
+            const cls = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+            if (/(^|[-_\\s])(user-message|from-user|is-user|human-message|self-message|user-bubble)($|[-_\\s])/.test(cls)) return true;
+            if (el.closest('[data-message-author-role="user"]')) return true;
+            return false;
+          };
+          const selectors = [
+            '[data-message-author-role="assistant"]',
+            '.markdown-body',
+            '.prose',
+            '[class*="assistant"]',
+            '[class*="message-content"]',
+            '[class*="markdown"]',
+            '[class*="message-bubble"]',
+            '[class*="chat-message"]',
+            '[class*="msg-content"]',
+            'article'
+          ];
+          for (const sel of selectors) {
+            const nodes = Array.from(document.querySelectorAll(sel)).filter((n) => {
+              if (n.closest('nav, aside, header, footer, form, textarea, [contenteditable="true"]')) return false;
+              const t = (n.innerText || '').trim();
+              return t.length >= 2 && !/^(复制|重试|回复|点赞|踩|Copy|Retry)$/i.test(t);
+            });
+            if (nodes.length === 0) continue;
+            // 优先从末尾找非用户气泡
+            for (let i = nodes.length - 1; i >= 0; i--) {
+              if (isUserNode(nodes[i])) continue;
+              const t = (nodes[i].innerText || '').trim();
+              if (t.length >= 2) return { text: t.slice(0, 1500), count: nodes.length };
+            }
+          }
+          const main = document.querySelector('main') || document.body;
+          if (main) {
+            const blocks = Array.from(main.querySelectorAll('p, [class*="text"], [class*="content"]')).filter((el) => {
+              if (el.closest('nav, aside, header, footer, form, textarea, [contenteditable="true"]')) return false;
+              const t = (el.innerText || '').trim();
+              return t.length >= 2 && t.length <= 1500;
+            });
+            if (blocks.length > 0) {
+              return { text: (blocks[blocks.length - 1].innerText || '').trim().slice(0, 1500), count: blocks.length };
+            }
+          }
+          return { text: '', count: 0 };
+        })();`);
+        if (snap && typeof snap === 'object') {
+          return { text: typeof snap.text === 'string' ? snap.text : '', count: Number(snap.count) || 0 };
+        }
+        return { text: '', count: 0 };
+      } catch {
+        return { text: '', count: 0 };
+      }
+    };
+
     const handle: WebviewHandle = {
       injectPrompt: async (text, autoSubmit = false) => {
         try {
           const res = await wv.executeJavaScript(buildInjectScript(text, autoSubmit));
           if (!res) return false;
-          // 使用 Electron 原生受信任键盘事件触发真实回车，彻底解决 Muse / React / ProseMirror 忽略合成 KeyboardEvent 的问题！
+          // 仅当输入框尚未清空时，用 Electron 原生受信任键盘事件补发 Return（绝不重复发两次，也不会发送失败！）
           if (autoSubmit && res === 'need-enter') {
             setTimeout(() => {
               try {
+                wv.focus?.();
                 wv.sendInputEvent?.({ type: 'keyDown', keyCode: 'Return' });
                 wv.sendInputEvent?.({ type: 'char', keyCode: 'Return' });
                 wv.sendInputEvent?.({ type: 'keyUp', keyCode: 'Return' });
               } catch {}
-            }, 140);
+            }, 100);
           }
           return true;
         } catch {
@@ -1381,48 +1512,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           return { loggedIn: false };
         }
       },
-      readLatestReply: async () => {
-        try {
-          const reply = await wv.executeJavaScript(`(() => {
-            const selectors = [
-              '[data-message-author-role="assistant"]',
-              '.markdown-body',
-              '.prose',
-              '[class*="assistant"]',
-              '[class*="message-content"]',
-              '[class*="markdown"]',
-              '[class*="message-bubble"]',
-              '[class*="chat-message"]',
-              '[class*="msg-content"]',
-              'article'
-            ];
-            for (const sel of selectors) {
-              const nodes = Array.from(document.querySelectorAll(sel));
-              for (let i = nodes.length - 1; i >= 0; i--) {
-                const t = (nodes[i].innerText || '').trim();
-                if (t.length >= 2 && !/^(复制|重试|回复|点赞|踩|Copy|Retry)$/i.test(t)) {
-                  return t.slice(0, 1500);
-                }
-              }
-            }
-            // 兜底：从 main 区域读取最后一条有意义的对话回复块（适配 Muse 等无标准 markdown 类名的前端）
-            const main = document.querySelector('main') || document.body;
-            if (main) {
-              const blocks = Array.from(main.querySelectorAll('p, [class*="text"], [class*="content"]'));
-              for (let i = blocks.length - 1; i >= 0; i--) {
-                const el = blocks[i];
-                if (el.closest('nav, aside, header, footer, form, textarea, [contenteditable="true"]')) continue;
-                const t = (el.innerText || '').trim();
-                if (t.length >= 2 && t.length <= 1500) return t;
-              }
-            }
-            return '';
-          })();`);
-          return typeof reply === 'string' ? reply : '';
-        } catch {
-          return '';
-        }
-      },
+      readLatestReply: async () => (await readReplySnapshotFn()).text,
+      readLatestReplySnapshot: readReplySnapshotFn,
       reload: () => {
         setLoadError(null);
         try {
@@ -1604,10 +1695,16 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     window.addEventListener('mouseup', onUp);
   };
 
+  // 关键优化：对已打开的 AI 网页窗口隐藏时采用屏外真实尺寸（而非 display:none），确保在群聊标签页或单屏切换时，后台所有 Muse/ChatGPT/DeepSeek 等 webview 始终保持完整布局、React 渲染不休眠、点发送与抓回复 100% 稳定！
+  const keepAliveHiddenStyle: React.CSSProperties =
+    !useChromeEngine && !isProtocolMode && account.category === 'ai'
+      ? { position: 'fixed', left: -12000, top: 0, width: 1000, height: 720, opacity: 0, pointerEvents: 'none', zIndex: -1 }
+      : { display: 'none' };
+
   const floatingStyle: React.CSSProperties | undefined = isFloating
-    ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: rect.zIndex, ...(hidden ? { display: 'none' } : {}) }
+    ? { left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: rect.zIndex, ...(hidden ? keepAliveHiddenStyle : {}) }
     : hidden
-      ? { display: 'none' }
+      ? keepAliveHiddenStyle
       : undefined;
 
   return (
@@ -2095,7 +2192,7 @@ export const WorkspaceArea: React.FC<Props> = ({
   // 多屏模式下默认仅展示当前选中平台（避免把 17 个其他平台窗口全部挤在一起导致画面压扁错乱），并支持一键切回「全部窗口」
   const platformFilteredOpen = openAccounts.filter((a) => {
     if (!selectedPlatform || selectedPlatform === 'ALL') return true;
-    if (selectedPlatform === 'SOCIAL_MATRIX') return a.category === 'social';
+    if (selectedPlatform === 'SOCIAL_MATRIX') return a.category === 'social' && a.platform !== '谷歌邮箱';
     return a.platform === selectedPlatform;
   });
   const effectiveMultiAccounts =

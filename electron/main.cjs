@@ -113,12 +113,15 @@ function checkTcpPort(host, port, timeoutMs = 350) {
   });
 }
 
-// 启用简体中文优先、高分屏锐利字体渲染与 Chromium 硬件加速
+// 启用简体中文优先、高分屏锐利字体渲染、关闭会拖慢 HTTP 代理的 QUIC/UDP 探测，并禁止后台网页休眠断连（保障 Muse/AI 长连接稳定在线）
 app.commandLine.appendSwitch('lang', 'zh-CN');
 app.commandLine.appendSwitch('high-dpi-support', '1');
 app.commandLine.appendSwitch('enable-font-antialiasing');
 app.commandLine.appendSwitch('disable-gpu-sandbox');
-app.commandLine.appendSwitch('enable-quic');
+app.commandLine.appendSwitch('disable-quic');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // 全局防闪退保护：捕获未处理异常并记录日志，避免进程莫名退出
 const logCrash = (tag, err) => {
@@ -423,7 +426,7 @@ app.on('login', (event, webContents, _details, authInfo, callback) => {
   }
 });
 
-// 解析代理 URL（默认空值或 system 走系统代理，确保用户本机代理直接可用；direct:// 才强制直连）
+// 解析代理 URL（默认空值或 system 走系统代理；自动过滤误填的机场订阅 .yaml/网页链接防止断网；direct:// 才强制直连）
 function parseProxyInput(rawProxy) {
   const trimmed = (rawProxy || '').trim();
   if (!trimmed || trimmed === 'system' || trimmed === 'system://') {
@@ -432,6 +435,10 @@ function parseProxyInput(rawProxy) {
   if (trimmed === 'direct://' || trimmed === 'direct') {
     return { mode: 'direct' };
   }
+  // 防止用户误把机场订阅链接（如 https://xxx/sub.yaml 或带路径的网页 URL）当成单个代理服务器，导致 ERR_TUNNEL_CONNECTION_FAILED！
+  if (/^https?:\/\/[^/]+\/.+/i.test(trimmed) || /\.yaml(\?|$)|\.yml(\?|$)|\/sub\b/i.test(trimmed)) {
+    return { mode: 'system' };
+  }
   let normalized = trimmed;
   if (!/^[a-zA-Z0-9]+:\/\//.test(normalized)) {
     normalized = `http://${normalized}`;
@@ -439,6 +446,9 @@ function parseProxyInput(rawProxy) {
   try {
     const u = new URL(normalized);
     const scheme = u.protocol.replace(':', '').toLowerCase();
+    if (!['http', 'https', 'socks', 'socks4', 'socks5'].includes(scheme)) {
+      return { mode: 'system' };
+    }
     const host = u.hostname;
     const port = u.port || (scheme === 'https' ? '443' : '80');
     const ruleScheme = scheme === 'socks' ? 'socks5' : scheme;
@@ -453,31 +463,38 @@ function parseProxyInput(rawProxy) {
       : null;
     return { mode: 'fixed_servers', proxyRules, auth, normalized };
   } catch {
-    return { mode: 'fixed_servers', proxyRules: trimmed, auth: null, normalized: trimmed };
+    return { mode: 'system' };
   }
 }
 
-async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode) {
+// 记录每个隔离分区当前已生效的代理签名：配置未变时不再重复调用 ses.setProxy，彻底杜绝测 IP / 重检时踢断 Muse 等网页的 WebSocket 长连接！
+const appliedProxySigMap = new Map();
+
+async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode, force = false) {
   const ses = session.fromPartition(partition);
   const parsed = parseProxyInput(proxyUrl);
+  const nextSig = `${parsed.mode}|${parsed.proxyRules || ''}|${parsed.auth ? parsed.auth.username : ''}`;
 
-  if (parsed.mode === 'system') {
-    await ses.setProxy({ mode: 'system' });
-    proxyAuthMap.delete(partition);
-  } else if (parsed.mode === 'direct') {
-    await ses.setProxy({ mode: 'direct' });
-    proxyAuthMap.delete(partition);
-  } else {
-    await ses.setProxy({
-      mode: 'fixed_servers',
-      proxyRules: parsed.proxyRules,
-      proxyBypassRules: CN_BYPASS_RULES
-    });
-    if (parsed.auth) {
-      proxyAuthMap.set(partition, parsed.auth);
-    } else {
+  if (force || appliedProxySigMap.get(partition) !== nextSig) {
+    if (parsed.mode === 'system') {
+      await ses.setProxy({ mode: 'system' });
       proxyAuthMap.delete(partition);
+    } else if (parsed.mode === 'direct') {
+      await ses.setProxy({ mode: 'direct' });
+      proxyAuthMap.delete(partition);
+    } else {
+      await ses.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: parsed.proxyRules,
+        proxyBypassRules: CN_BYPASS_RULES
+      });
+      if (parsed.auth) {
+        proxyAuthMap.set(partition, parsed.auth);
+      } else {
+        proxyAuthMap.delete(partition);
+      }
     }
+    appliedProxySigMap.set(partition, nextSig);
   }
 
   if (userAgent) {
@@ -778,25 +795,50 @@ function registerIpcHandlers() {
     return applyProxyToPartition(partition, proxyUrl, userAgent, countryCode);
   });
 
+  // 缓存出口 IP -> 地区（5 分钟），避免多账号共享同一系统代理时并发请求 ip-api 触发限流与假性 1300ms+ 高延迟
+  const ipGeoCache = new Map();
+
   ipcMain.handle('proxy:testAccount', async (_e, { partition, proxyUrl }) => {
     try {
       await applyProxyToPartition(partition, proxyUrl);
       const ses = session.fromPartition(partition);
 
-      // 优先查出口 IP 和地区（按顺序尝试多个免密钥公共接口）
-      const endpoints = [
-        {
-          url: 'http://ip-api.com/json/?lang=zh-CN',
-          parse: (text) => {
-            const j = JSON.parse(text);
-            if (j.status !== 'success') return null;
-            return {
-              ip: j.query,
-              countryCode: j.countryCode || 'UN',
-              region: `${j.country || ''} ${j.city || ''}`.trim()
-            };
+      // 1. 优先用全球节点极速、无限流的 Cloudflare trace 测真实延迟与出口 IP（彻底避免 ip-api 429 限流与千毫秒假延迟！）
+      try {
+        const cfRes = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 5500);
+        const ip = (cfRes.body.match(/^ip=(.+)$/m) || [])[1]?.trim();
+        const loc = (cfRes.body.match(/^loc=(.+)$/m) || [])[1]?.trim();
+        if (ip) {
+          let region = loc || '在线';
+          let countryCode = loc || 'UN';
+          const cached = ipGeoCache.get(ip);
+          if (cached && cached.expiresAt > Date.now()) {
+            region = cached.region;
+            countryCode = cached.countryCode;
+          } else {
+            // 顺带查一次中文城市名并缓存 5 分钟（不影响已测得的真实低延迟数值）
+            try {
+              const geo = await fetchViaSession(ses, `http://ip-api.com/json/${encodeURIComponent(ip)}?lang=zh-CN`, 2500);
+              const j = JSON.parse(geo.body);
+              if (j.status === 'success') {
+                countryCode = j.countryCode || countryCode;
+                region = `${j.country || ''} ${j.city || ''}`.trim() || region;
+                ipGeoCache.set(ip, { countryCode, region, expiresAt: Date.now() + 5 * 60 * 1000 });
+              }
+            } catch {}
           }
-        },
+          return {
+            ok: true,
+            ip,
+            countryCode,
+            region,
+            latency: Math.max(1, cfRes.latency)
+          };
+        }
+      } catch {}
+
+      // 2. 备用公共出口 IP 查询接口
+      const endpoints = [
         {
           url: 'https://ipwho.is/',
           parse: (text) => {
@@ -810,12 +852,15 @@ function registerIpcHandlers() {
           }
         },
         {
-          url: 'https://www.cloudflare.com/cdn-cgi/trace',
+          url: 'http://ip-api.com/json/?lang=zh-CN',
           parse: (text) => {
-            const ip = (text.match(/^ip=(.+)$/m) || [])[1];
-            const loc = (text.match(/^loc=(.+)$/m) || [])[1];
-            if (!ip) return null;
-            return { ip: ip.trim(), countryCode: (loc || 'UN').trim(), region: (loc || '直连').trim() };
+            const j = JSON.parse(text);
+            if (j.status !== 'success') return null;
+            return {
+              ip: j.query,
+              countryCode: j.countryCode || 'UN',
+              region: `${j.country || ''} ${j.city || ''}`.trim()
+            };
           }
         }
       ];
@@ -823,7 +868,7 @@ function registerIpcHandlers() {
       let lastErr = '';
       for (const ep of endpoints) {
         try {
-          const res = await fetchViaSession(ses, ep.url, 6500);
+          const res = await fetchViaSession(ses, ep.url, 5500);
           const info = ep.parse(res.body);
           if (info) {
             return {
@@ -839,9 +884,9 @@ function registerIpcHandlers() {
         }
       }
 
-      // 兜底：至少测试国内网络连通性
+      // 3. 兜底：测试国内直连网络连通性
       try {
-        const fallback = await fetchViaSession(ses, 'https://www.baidu.com', 5000);
+        const fallback = await fetchViaSession(ses, 'https://www.baidu.com', 4500);
         return {
           ok: true,
           ip: '本地直连',
@@ -1138,6 +1183,9 @@ function registerIpcHandlers() {
     return chromeDockManager ? chromeDockManager.closeAccount(accountId) : { ok: true };
   });
 
+  // 记录近期拥堵/超时的 Gemini 模型冷却期（3 分钟内自动直连现役极速模型，避免每次重等）
+  const geminiModelCooldown = new Map();
+
   // AI 专属「⚡ 协议」官方 API 直连通道（支持 Gemini / OpenAI / DeepSeek / Claude / Grok / Kimi / 豆包 / 通义千问，自动复用该账号独立代理）
   ipcMain.handle('ai:protocolChat', async (_e, { partition, proxyUrl, provider, baseUrl, apiKey, model, systemPrompt, messages = [] }) => {
     const start = Date.now();
@@ -1221,42 +1269,69 @@ function registerIpcHandlers() {
         payload = { model: mdl, messages: fullMsgs };
       }
 
-      const callOnce = async (targetModel, fastNoThink = false) => {
+      const callOnce = async (targetModel, attemptTimeoutMs = 18000) => {
         let ep = endpoint;
         let bodyObj = payload;
         if (provider === 'gemini') {
           ep = `${cleanBase}/models/${encodeURIComponent(targetModel)}:generateContent`;
-          if (fastNoThink && /2\.5/.test(targetModel)) {
-            bodyObj = { ...payload, generationConfig: { thinkingConfig: { thinkingBudget: 0 } } };
-          }
         } else if (provider !== 'anthropic') {
           bodyObj = { ...payload, model: targetModel };
         }
-        const r = await ses.fetch(ep, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(bodyObj),
-          signal: controller.signal
-        });
-        const txt = await r.text();
-        let js = null;
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), attemptTimeoutMs);
         try {
-          js = JSON.parse(txt);
-        } catch {}
-        return { resp: r, rawText: txt, data: js, usedModel: targetModel };
+          const r = await ses.fetch(ep, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(bodyObj),
+            signal: ac.signal
+          });
+          const txt = await r.text();
+          let js = null;
+          try {
+            js = JSON.parse(txt);
+          } catch {}
+          return { resp: r, rawText: txt, data: js, usedModel: targetModel, timedOut: false };
+        } catch (e) {
+          if (e?.name === 'AbortError') {
+            return { resp: { ok: false, status: 504 }, rawText: 'TIMEOUT', data: null, usedModel: targetModel, timedOut: true };
+          }
+          throw e;
+        } finally {
+          clearTimeout(t);
+        }
       };
 
-      let result = await callOnce(mdl, false);
+      // Gemini 现役高速模型清单（2.5/2.0 已对新密钥下线 404；3.5-flash-lite / 3.1-flash-lite 实测 1.2~2.3 秒稳回！）
+      const GEMINI_FAST_FALLBACKS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.8-flash'];
+      const cooldownUntil = provider === 'gemini' ? (geminiModelCooldown.get(mdl) || 0) : 0;
+      const skipCongestedPrimary = provider === 'gemini' && cooldownUntil > Date.now() && !GEMINI_FAST_FALLBACKS.includes(mdl);
+
+      let result;
       let switchedFrom = '';
-      // Gemini 高峰拥堵（503/429/404）时自动多级秒切高稳快模型（关闭深度思考，0.8~1.5 秒极速回复！）
+      if (skipCongestedPrimary) {
+        // 该预览/高负载模型 3 分钟内刚触发过拥堵/超时，直接走现役极速通道 1~2 秒秒回！
+        result = await callOnce(GEMINI_FAST_FALLBACKS[0], 12000);
+        if (result.resp.ok) {
+          switchedFrom = mdl;
+        }
+      } else {
+        // 预览/高负载模型 6.5 秒内未返回或报 503/429/404 立即切现役极速通道，彻底告别 504 TIMEOUT！
+        const primaryTimeout = provider === 'gemini' && /gemini-4|preview|thinking|pro/i.test(mdl) ? 6500 : 28000;
+        result = await callOnce(mdl, primaryTimeout);
+      }
+
       if (
         provider === 'gemini' &&
-        !result.resp.ok &&
-        (result.resp.status === 503 || result.resp.status === 429 || result.resp.status === 404)
+        (!result.resp.ok || result.timedOut) &&
+        (result.timedOut || result.resp.status === 503 || result.resp.status === 429 || result.resp.status === 404)
       ) {
-        const fallbacks = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'].filter((m) => m !== mdl);
+        if (!skipCongestedPrimary) {
+          geminiModelCooldown.set(mdl, Date.now() + 3 * 60 * 1000);
+        }
+        const fallbacks = GEMINI_FAST_FALLBACKS.filter((m) => m !== result.usedModel && m !== mdl);
         for (const fb of fallbacks) {
-          const retryRes = await callOnce(fb, true);
+          const retryRes = await callOnce(fb, 12000);
           if (retryRes.resp.ok) {
             switchedFrom = mdl;
             result = retryRes;

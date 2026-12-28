@@ -111,6 +111,14 @@ public static class QianJiDockWin32 {
   [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
   [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
   [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+  static QianJiDockWin32() {
+    try {
+      // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4)，确保在高分屏 125%/150%/200% 下 SetWindowPos 与 Electron 物理坐标 1:1 严丝合缝！
+      SetProcessDpiAwarenessContext(new IntPtr(-4));
+    } catch {}
+  }
 
   [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern IntPtr GetWindowLong32(IntPtr hWnd, int nIndex);
@@ -718,7 +726,16 @@ while ($true) {
   }
 
   resolvePhysicalBounds(bounds) {
-    let dipRect = { x: 260, y: 120, width: 960, height: 680 };
+    let dipRect = { x: 330, y: 120, width: 1080, height: 740 };
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      const cb = this.mainWindow.getContentBounds();
+      dipRect = {
+        x: Math.round(cb.x + 318),
+        y: Math.round(cb.y + 116),
+        width: Math.max(400, Math.round(cb.width - 332)),
+        height: Math.max(300, Math.round(cb.height - 130))
+      };
+    }
     if (bounds) {
       if (typeof bounds.left === 'number' && typeof bounds.top === 'number' && this.mainWindow && !this.mainWindow.isDestroyed()) {
         const cb = this.mainWindow.getContentBounds();
@@ -852,6 +869,7 @@ while ($true) {
       '--no-pings',
       '--metrics-recording-only',
       '--disable-features=Translate,OptimizationGuideModelDownloading,OptimizationHintsFetching,MediaRouter',
+      '--disable-quic',
       '--lang=zh-CN'
     ];
     const parsed = this.parseProxyInput(proxyUrl);

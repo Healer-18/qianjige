@@ -33,8 +33,8 @@ export function getPlatformApiPreset(platform: string): PlatformApiPreset {
     return {
       provider: 'gemini',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-      defaultModel: 'gemini-4-hydrogen',
-      models: ['gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+      defaultModel: 'gemini-3.5-flash-lite',
+      models: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-neon'],
       keyUrl: 'https://aistudio.google.com/apikey',
       keyHint: '以 AIza 开头的 Google AI Studio 官方密钥（可免费申请）',
       label: 'Google Gemini 官方直连'

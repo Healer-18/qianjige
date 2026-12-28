@@ -125,6 +125,7 @@ interface Props {
   onQuickAddAiToGroup?: (platformName: string, groupId: string) => void;
   onOpenNewAccount?: () => void;
   onDetachWindow?: () => void;
+  typingAccountIds?: string[];
 }
 
 export const GroupChatHubView: React.FC<Props> = ({
@@ -142,7 +143,8 @@ export const GroupChatHubView: React.FC<Props> = ({
   onWakeSingleAccount,
   onQuickAddAiToGroup,
   onOpenNewAccount,
-  onDetachWindow
+  onDetachWindow,
+  typingAccountIds = []
 }) => {
   // 自动实时同步全部 AI 模型以及用户自定义添加的网站账号（加入豆包/Kimi/通义千问或任意自定义 AI 均会立刻出现在这里）
   const aiAccounts = useMemo(
@@ -197,7 +199,7 @@ export const GroupChatHubView: React.FC<Props> = ({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeGroup?.messages.length, activeGroup?.id]);
+  }, [activeGroup?.messages.length, activeGroup?.id, typingAccountIds.length]);
 
   const handleSmartMatch = (seedDemand?: string) => {
     const text = (seedDemand ?? demandInput).trim();
@@ -823,8 +825,8 @@ export const GroupChatHubView: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* 群聊消息流 */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* 群聊消息流（纯净直回气泡：左侧头像+名称+正文，绝不塞进度废话） */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             {activeGroup.messages.map((m: GroupChatMessage) => {
               if (m.senderType === 'system') {
                 return (
@@ -847,43 +849,173 @@ export const GroupChatHubView: React.FC<Props> = ({
                 );
               }
               const isUser = m.senderType === 'user';
+              if (isUser) {
+                return (
+                  <div
+                    key={m.id}
+                    style={{
+                      alignSelf: 'flex-end',
+                      maxWidth: '76%',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'flex-end',
+                      gap: 4
+                    }}
+                  >
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>{m.senderName}</span>
+                      {m.modeTag && <span className="pill-tag" style={{ fontSize: 9.5, padding: '0 5px' }}>{m.modeTag}</span>}
+                      <span>{m.time}</span>
+                    </div>
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: '14px 4px 14px 14px',
+                        background: 'var(--accent)',
+                        color: '#ffffff',
+                        boxShadow: 'var(--shadow-sm)',
+                        fontSize: 13.5,
+                        lineHeight: 1.65,
+                        whiteSpace: 'pre-wrap',
+                        userSelect: 'text'
+                      }}
+                    >
+                      {m.text}
+                    </div>
+                  </div>
+                );
+              }
+              const senderAcc = m.accountId ? accounts.find((a) => a.id === m.accountId) : undefined;
+              const isOnline = senderAcc
+                ? Boolean(
+                    openAccountIds.includes(senderAcc.id) ||
+                      (senderAcc.connMode === 'protocol' && senderAcc.apiConfig?.apiKey)
+                  )
+                : false;
               return (
                 <div
                   key={m.id}
                   style={{
-                    alignSelf: isUser ? 'flex-end' : 'flex-start',
-                    maxWidth: '78%',
+                    alignSelf: 'flex-start',
+                    maxWidth: '80%',
                     display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: isUser ? 'flex-end' : 'flex-start',
-                    gap: 4
+                    alignItems: 'flex-start',
+                    gap: 10
                   }}
                 >
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {!isUser && m.platform && <PlatformIcon platform={m.platform} size={15} />}
-                    <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>{m.senderName}</span>
-                    {m.modeTag && <span className="pill-tag" style={{ fontSize: 9.5, padding: '0 5px' }}>{m.modeTag}</span>}
-                    <span>{m.time}</span>
+                  <div style={{ position: 'relative', flexShrink: 0, marginTop: 2 }}>
+                    {senderAcc?.avatarUrl ? (
+                      <img
+                        src={senderAcc.avatarUrl}
+                        alt={m.senderName}
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 10,
+                          objectFit: 'cover',
+                          border: '1px solid var(--border)'
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          width: 34,
+                          height: 34,
+                          borderRadius: 10,
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                      >
+                        <PlatformIcon
+                          platform={senderAcc?.platform || m.platform || m.senderName}
+                          size={22}
+                          iconUrl={senderAcc?.iconUrl}
+                          fallbackBadge={senderAcc?.badge || m.senderName.slice(0, 1)}
+                          fallbackColor={senderAcc?.color || 'var(--accent)'}
+                        />
+                      </div>
+                    )}
+                    {isOnline && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          right: -2,
+                          bottom: -2,
+                          width: 9,
+                          height: 9,
+                          borderRadius: '50%',
+                          background: 'var(--success)',
+                          border: '1.5px solid var(--bg-canvas)'
+                        }}
+                      />
+                    )}
                   </div>
-                  <div
-                    style={{
-                      padding: '10px 14px',
-                      borderRadius: 13,
-                      background: isUser ? 'var(--accent)' : 'var(--bg-card)',
-                      color: isUser ? '#ffffff' : 'var(--text-primary)',
-                      border: isUser ? 'none' : '1px solid var(--border)',
-                      boxShadow: 'var(--shadow-sm)',
-                      fontSize: 13,
-                      lineHeight: 1.65,
-                      whiteSpace: 'pre-wrap',
-                      userSelect: 'text'
-                    }}
-                  >
-                    {m.text}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, minWidth: 0 }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{m.senderName}</span>
+                      {m.modeTag && <span className="pill-tag" style={{ fontSize: 9.5, padding: '0 5px' }}>{m.modeTag}</span>}
+                      <span>{m.time}</span>
+                    </div>
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: '4px 14px 14px 14px',
+                        background: 'var(--bg-card)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border)',
+                        boxShadow: 'var(--shadow-sm)',
+                        fontSize: 13.5,
+                        lineHeight: 1.68,
+                        whiteSpace: 'pre-wrap',
+                        userSelect: 'text',
+                        wordBreak: 'break-word'
+                      }}
+                    >
+                      {m.text}
+                    </div>
                   </div>
                 </div>
               );
             })}
+
+            {/* 轻量即时输入状态条（不写入聊天记录、回复到达自动消失） */}
+            {typingAccountIds.length > 0 && (
+              <div
+                style={{
+                  alignSelf: 'flex-start',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '5px 12px',
+                  borderRadius: 999,
+                  background: 'var(--bg-panel)',
+                  border: '1px solid var(--border)',
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)'
+                }}
+              >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: 'var(--accent)',
+                    display: 'inline-block'
+                  }}
+                />
+                <span>
+                  {typingAccountIds
+                    .map((id) => accounts.find((a) => a.id === id)?.name)
+                    .filter(Boolean)
+                    .join('、')}{' '}
+                  正在回复...
+                </span>
+              </div>
+            )}
+
             <div ref={bottomRef} />
           </div>
 
@@ -914,7 +1046,7 @@ export const GroupChatHubView: React.FC<Props> = ({
                 placeholder={
                   mentionId
                     ? `单独向 @${accounts.find((a) => a.id === mentionId)?.name || ''} 发送指令（Enter 发送，Shift+Enter 换行）...`
-                    : `向群里全部 ${activeGroup.memberIds.length} 位模型发消息（按「${modeLabels[activeGroup.mode]}」模式自动派发，Enter 发送）...`
+                    : `向群里全部 ${activeGroup.memberIds.length} 位模型发消息（Enter 发送，成员将直接回复到本群）...`
                 }
               />
               <button className="btn btn-primary" style={{ height: 52, padding: '0 18px' }} onClick={handleSend} disabled={!msgInput.trim()}>
@@ -925,9 +1057,9 @@ export const GroupChatHubView: React.FC<Props> = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input type="checkbox" checked={autoSubmit} onChange={(e) => setAutoSubmit(e.target.checked)} />
-                <span>自动触发各模型窗口回车发送（关闭则仅精准填充供核对）</span>
+                <span>自动触发各模型窗口发送并直接回传本群</span>
               </label>
-              <span>发送后等模型答完，点右上角「一键汇总群成员回复」即可同屏对比</span>
+              <span>支持 ⚡ 协议直连与在线网页 AI 直接同群回复</span>
             </div>
           </div>
         </div>

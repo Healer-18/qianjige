@@ -103,6 +103,21 @@ export default function App() {
   const [cookieOpen, setCookieOpen] = useState(false);
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [testingAll, setTestingAll] = useState(false);
+  const [groupTypingMap, setGroupTypingMap] = useState<Record<string, string[]>>({});
+
+  const setGroupMemberTyping = useCallback((groupId: string | undefined, accountId: string, active: boolean) => {
+    if (!groupId) return;
+    setGroupTypingMap((prev) => {
+      const cur = prev[groupId] || [];
+      const next = active
+        ? cur.includes(accountId)
+          ? cur
+          : [...cur, accountId]
+        : cur.filter((id) => id !== accountId);
+      if (next.length === cur.length && next.every((v, i) => v === cur[i])) return prev;
+      return { ...prev, [groupId]: next };
+    });
+  }, []);
 
   const isDockedSuppressed =
     activeTab !== 'workspace' ||
@@ -677,44 +692,20 @@ export default function App() {
 
       // 若该 AI 账号已开启「⚡ 协议」官方 API 直连且已配置 Key：
       // 1. 无论是否勾选“自动回车”、无论窗口是否打开/休眠，一律直接调用官方 API 秒级回复；
-      // 2. 同步写入该账号协议对话记录；
-      // 3. 若是从群聊中心派发（opts.groupId），收到回复后自动实时弹出到群聊消息流，无需手动点汇总！
+      // 2. 不向群聊塞“正在调用/已发送”进度气泡，仅在底部显示轻量输入提示，收到正文直接落入群聊！
       if (acc.category === 'ai' && acc.connMode === 'protocol' && acc.apiConfig?.apiKey && window.aihub?.protocolChat) {
-        const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
         const userMsg: ProtocolMessage = { id: `pm-u-${Date.now()}-${accountId}`, role: 'user', text: prompt, time: nowStr };
-        const pendingGroupMsgId = opts?.groupId ? `rep-pending-${Date.now()}-${accountId}-${Math.random().toString(36).slice(2, 5)}` : null;
         const history = (acc.protocolMessages || [])
           .filter((m) => m.role === 'user' || m.role === 'assistant')
           .slice(-14)
           .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.text }));
+        setGroupMemberTyping(opts?.groupId, accountId, true);
         setState((prev) => ({
           ...prev,
           accounts: prev.accounts.map((a) =>
             a.id === accountId ? { ...a, protocolMessages: [...(a.protocolMessages || []), userMsg].slice(-60) } : a
-          ),
-          chatGroups:
-            opts?.groupId && pendingGroupMsgId
-              ? (prev.chatGroups || []).map((g) =>
-                  g.id === opts.groupId
-                    ? {
-                        ...g,
-                        messages: [
-                          ...g.messages,
-                          {
-                            id: pendingGroupMsgId,
-                            senderType: 'agent',
-                            senderName: acc.name,
-                            accountId: acc.id,
-                            platform: acc.platform,
-                            time: nowStr,
-                            text: `⏳ 正在通过官方协议调用「${acc.apiConfig?.model || '默认模型'}」思考回复中...`,
-                            modeTag: `⚡ 思考中`
-                          }
-                        ]
-                      }
-                    : g
-                )
-              : prev.chatGroups
+          )
         }));
         const res = await window.aihub.protocolChat({
           partition: acc.partition,
@@ -726,24 +717,25 @@ export default function App() {
           systemPrompt: acc.apiConfig.systemPrompt,
           messages: [...history, { role: 'user', content: prompt }]
         });
-        const repTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setGroupMemberTyping(opts?.groupId, accountId, false);
+        const repTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
         const replyText = res?.ok && res.reply ? res.reply : '';
         const errText = res?.error || '协议直连调用失败，请检查 API Key、模型 ID 与当前账号代理设置';
         const replyMsg: ProtocolMessage = replyText
-          ? { id: `pm-a-${Date.now()}-${accountId}`, role: 'assistant', text: replyText, time: repTime, latencyMs: res.latencyMs, model: acc.apiConfig.model }
+          ? { id: `pm-a-${Date.now()}-${accountId}`, role: 'assistant', text: replyText, time: repTime, latencyMs: res.latencyMs, model: (res as any)?.usedModel || acc.apiConfig.model }
           : { id: `pm-e-${Date.now()}-${accountId}`, role: 'error', text: errText, time: repTime };
 
         const usedModelLabel = (res as any)?.usedModel || acc.apiConfig.model;
         const finalGroupReply: GroupChatMessage | null = opts?.groupId
           ? {
-              id: pendingGroupMsgId || `rep-${Date.now()}-${accountId}`,
+              id: `rep-${Date.now()}-${accountId}-${Math.random().toString(36).slice(2, 5)}`,
               senderType: 'agent',
               senderName: acc.name,
               accountId: acc.id,
               platform: acc.platform,
               time: repTime,
-              text: replyText ? replyText : `⚠️ 官方协议调用失败：${errText}`,
-              modeTag: replyText ? `⚡ ${usedModelLabel}${res?.latencyMs ? ` · ${(res.latencyMs / 1000).toFixed(1)}s` : ''}` : '⚠️ 协议异常'
+              text: replyText ? replyText : `⚠️ ${errText}`,
+              modeTag: replyText ? `⚡ ${usedModelLabel}` : '⚠️ 异常'
             }
           : null;
 
@@ -768,16 +760,9 @@ export default function App() {
               : a
           ),
           chatGroups: finalGroupReply
-            ? (prev.chatGroups || []).map((g) => {
-                if (g.id !== opts?.groupId) return g;
-                const hasPending = pendingGroupMsgId && g.messages.some((m) => m.id === pendingGroupMsgId);
-                return {
-                  ...g,
-                  messages: hasPending
-                    ? g.messages.map((m) => (m.id === pendingGroupMsgId ? finalGroupReply : m))
-                    : [...g.messages, finalGroupReply]
-                };
-              })
+            ? (prev.chatGroups || []).map((g) =>
+                g.id === opts?.groupId ? { ...g, messages: [...g.messages, finalGroupReply] } : g
+              )
             : prev.chatGroups
         }));
         return;
@@ -810,16 +795,20 @@ export default function App() {
 
       const tryInject = async () => {
         const handle = webviewHandlesRef.current.get(accountId);
-        let beforeReply = '';
+        let beforeSnap = { text: '', count: 0 };
         if (handle && opts?.groupId) {
           try {
-            beforeReply = (await handle.readLatestReply()) || '';
+            if (handle.readLatestReplySnapshot) {
+              beforeSnap = await handle.readLatestReplySnapshot();
+            } else {
+              beforeSnap = { text: (await handle.readLatestReply()) || '', count: 0 };
+            }
           } catch {}
         }
         let injected = false;
         if (handle) injected = await handle.injectPrompt(prompt, autoSubmit);
 
-        const time = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        const time = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
         let status: DispatchLog['status'] = 'sent';
         let detail = autoSubmit ? '已自动填充并触发回车发送' : '已精准填充到该账号对话输入框';
 
@@ -839,107 +828,100 @@ export default function App() {
           detail
         };
 
-        const webPendingId =
-          injected && autoSubmit && opts?.groupId
-            ? `rep-web-${Date.now()}-${accountId}-${Math.random().toString(36).slice(2, 5)}`
-            : null;
-
         setState((prev) => ({
           ...prev,
           dispatchedAccountIds: Array.from(new Set([...prev.dispatchedAccountIds, accountId])),
           dispatchLogs: [log, ...prev.dispatchLogs].slice(0, 60),
           accounts: prev.accounts.map((a) =>
             a.id === accountId ? { ...a, sentCount: (a.sentCount || 0) + 1 } : a
-          ),
-          chatGroups:
-            webPendingId && opts?.groupId
-              ? (prev.chatGroups || []).map((g) =>
-                  g.id === opts.groupId
-                    ? {
-                        ...g,
-                        messages: [
-                          ...g.messages,
-                          {
-                            id: webPendingId,
-                            senderType: 'agent',
-                            senderName: acc.name,
-                            accountId: acc.id,
-                            platform: acc.platform,
-                            time,
-                            text: `⏳ 已自动发送到「${acc.name}」网页窗口，正在自动拉取回复...`,
-                            modeTag: '网页回复中'
-                          }
-                        ]
-                      }
-                    : g
-                )
-              : prev.chatGroups
+          )
         }));
 
-        // 后台自动监听在线网页 AI 窗口的新回答，收到后自动同步回群聊气泡（无需切去工作台、无需手动点汇总！）
-        if (webPendingId && opts?.groupId && handle) {
+        // 后台静默监听在线网页 AI 的真实回答：不向群聊插入任何“已发送/拉取中”假气泡，仅在真正收到正文时直接落入群聊（支持重复相同答复如“你好老大”也能凭消息计数精准捕获！）
+        if (injected && autoSubmit && opts?.groupId && handle) {
           const groupId = opts.groupId;
+          const replyMsgId = `rep-web-${Date.now()}-${accountId}-${Math.random().toString(36).slice(2, 5)}`;
+          setGroupMemberTyping(groupId, accountId, true);
+          let inserted = false;
           let lastSeen = '';
           let stableTicks = 0;
+          const cleanPrompt = prompt.trim();
+          const cleanBefore = beforeSnap.text.trim();
+
           const poll = async (attempt: number) => {
             const h = webviewHandlesRef.current.get(accountId);
-            if (!h) return;
+            if (!h) {
+              setGroupMemberTyping(groupId, accountId, false);
+              return;
+            }
             try {
-              const cur = ((await h.readLatestReply()) || '').trim();
-              const isNew = Boolean(cur && cur.length >= 2 && cur !== beforeReply.trim() && cur !== prompt.trim());
+              const snap = h.readLatestReplySnapshot
+                ? await h.readLatestReplySnapshot()
+                : { text: (await h.readLatestReply()) || '', count: 0 };
+              const cur = (snap.text || '').trim();
+              const countGrew = beforeSnap.count > 0 && snap.count > beforeSnap.count;
+              const textChanged = Boolean(cur && cur !== cleanBefore);
+              const isNew = Boolean(cur && cur.length >= 2 && cur !== cleanPrompt && (countGrew || textChanged));
               if (isNew) {
-                const nowRep = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                const nowRep = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
                 if (cur === lastSeen) stableTicks += 1;
                 else {
                   lastSeen = cur;
                   stableTicks = 0;
                 }
-                setState((prev) => ({
-                  ...prev,
-                  chatGroups: (prev.chatGroups || []).map((g) =>
-                    g.id === groupId
-                      ? {
-                          ...g,
-                          messages: g.messages.map((m) =>
-                            m.id === webPendingId
-                              ? { ...m, text: cur, time: nowRep, modeTag: stableTicks >= 1 ? '网页直回' : '生成中...' }
-                              : m
-                          )
-                        }
-                      : g
-                  )
-                }));
-                if (stableTicks >= 1) return;
+                if (!inserted) {
+                  inserted = true;
+                  setGroupMemberTyping(groupId, accountId, false);
+                  const newBubble: GroupChatMessage = {
+                    id: replyMsgId,
+                    senderType: 'agent',
+                    senderName: acc.name,
+                    accountId: acc.id,
+                    platform: acc.platform,
+                    time: nowRep,
+                    text: cur,
+                    modeTag: acc.isMaster ? '主控' : undefined
+                  };
+                  setState((prev) => ({
+                    ...prev,
+                    chatGroups: (prev.chatGroups || []).map((g) =>
+                      g.id === groupId ? { ...g, messages: [...g.messages, newBubble] } : g
+                    )
+                  }));
+                } else {
+                  setState((prev) => ({
+                    ...prev,
+                    chatGroups: (prev.chatGroups || []).map((g) =>
+                      g.id === groupId
+                        ? {
+                            ...g,
+                            messages: g.messages.map((m) =>
+                              m.id === replyMsgId ? { ...m, text: cur, time: nowRep } : m
+                            )
+                          }
+                        : g
+                    )
+                  }));
+                }
+                if (stableTicks >= 2) return;
               }
             } catch {}
-            if (attempt < 24) {
-              setTimeout(() => { poll(attempt + 1); }, 1000);
-            } else if (!lastSeen) {
-              setState((prev) => ({
-                ...prev,
-                chatGroups: (prev.chatGroups || []).map((g) =>
-                  g.id === groupId
-                    ? {
-                        ...g,
-                        messages: g.messages.map((m) =>
-                          m.id === webPendingId
-                            ? { ...m, text: `已发送到「${acc.name}」网页窗口（若仍在长文思考，可稍后点右上角「一键汇总群成员回复」同步）`, modeTag: '已派发' }
-                            : m
-                        )
-                      }
-                    : g
-                )
-              }));
+
+            // 前 15 秒每 700ms 极速捕获，之后放慢至 1.5s 最长守护 55 秒，超时静默结束不留垃圾气泡
+            if (attempt < 46) {
+              setTimeout(() => { poll(attempt + 1); }, attempt < 20 ? 700 : 1500);
+            } else {
+              setGroupMemberTyping(groupId, accountId, false);
             }
           };
-          setTimeout(() => { poll(0); }, 900);
+          setTimeout(() => { poll(0); }, 700);
         }
       };
 
       if (wasOpen) await tryInject();
-      else setTimeout(() => { tryInject(); }, 1200);
+      else setTimeout(() => { tryInject(); }, 1500);
     },
-    [state.accounts, state.openAccountIds, openAccountInWorkspace]
+    [state.accounts, state.openAccountIds, openAccountInWorkspace, setGroupMemberTyping]
   );
 
   const handleDispatchLines = async ({
@@ -1042,15 +1024,7 @@ export default function App() {
         )
       }));
 
-      const hasProtocolTarget = targetIds.some((id) => {
-        const a = state.accounts.find((x) => x.id === id);
-        return Boolean(a && a.category === 'ai' && a.connMode === 'protocol' && a.apiConfig?.apiKey);
-      });
-      if (hasProtocolTarget) {
-        notify(`⚡ 正在通过官方协议呼叫 ${targetNames || '群成员'} 回复，结果将自动出现在群聊中...`);
-      }
-
-      // 保持留在群聊页体验流畅，后台并发呼叫各协议 AI 并在收到回答后自动落入本群消息流
+      // 保持留在群聊页体验流畅，后台并发呼叫所有协议 AI 与在线网页 AI，回答直接落入本群消息流
       const opts = { groupId: group.id };
       if (mentionAccountId) {
         await sendPromptToAccount(mentionAccountId, text, autoSubmit, opts);
@@ -1078,11 +1052,8 @@ export default function App() {
       }
       // 派发完仍保持当前停留在群聊界面，方便持续查看
       setActiveTab('groupchat');
-      if (!hasProtocolTarget) {
-        notify(`已向「${group.name}」的 ${targetIds.length} 位成员同步派发`);
-      }
     },
-    [state.accounts, sendPromptToAccount, notify]
+    [state.accounts, sendPromptToAccount]
   );
 
   // 一键抓取本群各成员窗口的最新回复汇总到群聊消息流
@@ -1847,13 +1818,31 @@ export default function App() {
           onSelectPlatform={(plat) => {
             setSelectedPlatform(plat);
             if (plat !== 'ALL') {
+              const pinnedSet = new Set(state.pinnedPlatforms || []);
+              const counts = new Map<string, number>();
+              for (const a of state.accounts) counts.set(a.platform, (counts.get(a.platform) || 0) + 1);
               const matchOpen = state.accounts.find(
                 (a) =>
                   state.openAccountIds.includes(a.id) &&
-                  (plat === 'SOCIAL_MATRIX' ? a.category === 'social' : a.platform === plat)
+                  (plat === 'SOCIAL_MATRIX'
+                    ? a.category === 'social' &&
+                      a.platform !== '谷歌邮箱' &&
+                      !pinnedSet.has(a.platform) &&
+                      (counts.get(a.platform) || 0) < 2
+                    : a.platform === plat)
               );
               if (matchOpen) {
                 setFocusedAccountId(matchOpen.id);
+              } else if (plat === 'SOCIAL_MATRIX' || plat !== '谷歌邮箱') {
+                // 若当前停留在谷歌邮箱融合窗，而点击了其他空分类（如自媒体矩阵），立即隐藏融合窗，绝不误弹谷歌邮箱！
+                const curFocused = state.accounts.find((a) => a.id === focusedAccountId);
+                if (curFocused && curFocused.platform === '谷歌邮箱') {
+                  window.aihub?.hideAllDockedChrome?.();
+                  const nonGmailOpen = state.accounts.find(
+                    (a) => state.openAccountIds.includes(a.id) && a.platform !== '谷歌邮箱'
+                  );
+                  if (nonGmailOpen) setFocusedAccountId(nonGmailOpen.id);
+                }
               }
             }
           }}
@@ -1917,7 +1906,23 @@ export default function App() {
         )}
 
         <main className="center-stage">
-          <div style={{ display: activeTab === 'workspace' ? 'flex' : 'none', flex: 1, minHeight: 0 }}>
+          <div
+            style={
+              activeTab === 'workspace'
+                ? { display: 'flex', flex: 1, minHeight: 0 }
+                : {
+                    position: 'fixed',
+                    left: -12000,
+                    top: 0,
+                    width: 1100,
+                    height: 760,
+                    display: 'flex',
+                    opacity: 0,
+                    pointerEvents: 'none',
+                    zIndex: -1
+                  }
+            }
+          >
             <WorkspaceArea
               accounts={state.accounts}
               openAccountIds={state.openAccountIds}
@@ -2076,6 +2081,7 @@ export default function App() {
               onPullRepliesToGroup={handlePullRepliesToGroup}
               onWakeGroupMembers={wakeGroupMembers}
               onWakeSingleAccount={openAccountInWorkspace}
+              typingAccountIds={groupTypingMap[activeGroupId || state.chatGroups?.[0]?.id || ''] || []}
               onOpenNewAccount={() => setNewAccountOpen(true)}
               onQuickAddAiToGroup={(platformName, groupId) => {
                 const preset = PLATFORM_PRESETS.find((p) => p.name === platformName);
