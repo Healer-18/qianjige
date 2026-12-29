@@ -311,20 +311,19 @@ export const LeftLauncher: React.FC<Props> = ({
               title={`${g.name}（共 ${g.count} 个隔离号，在线 ${g.onlineCount}${g.unreadTotal > 0 ? `，未读 ${g.unreadTotal} 条` : ''}）\n按住可上下拖动排序 · 右键可置顶或智能排序`}
             >
               <PlatformIcon platform={g.name} size={28} iconUrl={g.iconUrl} fallbackBadge={g.badge} fallbackColor={g.color} />
-              <span className="rail-count">{g.count}</span>
               {g.unreadTotal > 0 && (
                 <span
                   style={{
                     position: 'absolute',
+                    top: -4,
                     right: -5,
-                    bottom: -4,
                     minWidth: 16,
-                    height: 15,
+                    height: 16,
                     padding: '0 4px',
                     borderRadius: 999,
                     background: '#ef4444',
                     color: '#fff',
-                    fontSize: 9,
+                    fontSize: 9.5,
                     fontWeight: 800,
                     display: 'flex',
                     alignItems: 'center',
@@ -357,32 +356,32 @@ export const LeftLauncher: React.FC<Props> = ({
         );
       })}
 
-      {/* 四色方格「自媒体矩阵」集合图标（数量为 0 时不显示多余的 0 徽章） */}
+      {/* 四色方格「自媒体矩阵」集合图标（仅在有未读消息时右上角亮起红点计数） */}
       <button
         className={`rail-item ${selectedPlatform === 'SOCIAL_MATRIX' ? 'active' : ''}`}
         onClick={() => onSelectPlatform('SOCIAL_MATRIX')}
         title={`自媒体社交矩阵（小红书 / B站 / 抖音 / X / YouTube / 头条，共 ${socialCount} 个，在线 ${socialOnline}${socialUnread > 0 ? `，未读 ${socialUnread} 条` : ''}）`}
       >
         <PlatformIcon platform="social_matrix" size={28} />
-        {socialCount > 0 && <span className="rail-count">{socialCount}</span>}
         {socialUnread > 0 && (
           <span
             style={{
               position: 'absolute',
+              top: -4,
               right: -5,
-              bottom: -4,
               minWidth: 16,
-              height: 15,
+              height: 16,
               padding: '0 4px',
               borderRadius: 999,
               background: '#ef4444',
               color: '#fff',
-              fontSize: 9,
+              fontSize: 9.5,
               fontWeight: 800,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              border: '1.5px solid var(--bg-panel)'
+              border: '1.5px solid var(--bg-panel)',
+              boxShadow: '0 1px 4px rgba(239,68,68,0.5)'
             }}
           >
             {socialUnread > 99 ? '99+' : socialUnread}
