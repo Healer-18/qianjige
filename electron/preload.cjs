@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('aihub', {
   createDesktopShortcut: () => ipcRenderer.invoke('system:createDesktopShortcut'),
   translateText: (params) => ipcRenderer.invoke('system:translate', params),
   translateBatch: (params) => ipcRenderer.invoke('system:translateBatch', params),
+  setAutoTranslateEnabled: (enabled) => ipcRenderer.invoke('system:setAutoTranslateEnabled', { enabled }),
   fetchAvatarDataUrl: (params) => ipcRenderer.invoke('account:fetchAvatarDataUrl', params),
   checkUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
   downloadAndInstallUpdate: (params) => ipcRenderer.invoke('app:downloadAndInstallUpdate', params),

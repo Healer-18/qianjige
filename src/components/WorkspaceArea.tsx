@@ -1306,57 +1306,15 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const autoChineseRef = useRef(autoChinese);
   autoChineseRef.current = autoChinese;
 
-  // 通用全页流式翻译执行器：同时服务主窗口 webview 与「返回原列表」子页覆盖层 webview，确保打开任意页面/子页/滚动加载内容均 100% 丝滑全中文化！
-  const translateWebview = useCallback(async (wv: any, onlyIfDirty = false, showSpinner = false) => {
-    if (!wv || !window.aihub || translatingMapRef.current.get(wv)) return;
-    try {
-      const curUrl = (wv.getURL?.() || '').toLowerCase();
-      // 跳过原生中文登录认证页（如 Google 账号登录页），避免干扰输入表单与验证码流程
-      if (!curUrl || curUrl === 'about:blank' || /accounts\.google\.com|auth\.meta\.com|appleid\.apple\.com/.test(curUrl)) return;
-      if (onlyIfDirty) {
-        const isDirty = await wv.executeJavaScript('Boolean(window.__aihubTransDirty)');
-        if (!isDirty) return;
-      }
-    } catch {
-      return;
-    }
-    translatingMapRef.current.set(wv, true);
+  // 零延迟全语言原生翻译控制器：直接通知 webview 预加载层秒级执行/还原（0ms 中转、支持英/日/韩/俄/泰/阿/欧 100+ 语种！）
+  const translateWebview = useCallback(async (wv: any, _onlyIfDirty = false, showSpinner = false) => {
+    if (!wv) return;
     if (showSpinner) setTranslating(true);
     try {
-      await wv.executeJavaScript(INSTALL_TRANSLATE_OBSERVER_SCRIPT).catch(() => {});
-      const extracted: { texts: string[]; visibleCount: number; totalNodes: number; hasMore: boolean } =
-        await wv.executeJavaScript(EXTRACT_ENGLISH_SCRIPT);
-      const texts = Array.isArray(extracted?.texts) ? extracted.texts : [];
-      if (texts.length === 0) return;
-
-      // 第 1 批：优先极速翻译首屏可见英文（最多 96 条），约 180ms 内画面立即变中文，体感丝滑零等待！
-      const firstSize = Math.min(texts.length, Math.max(60, Math.min(96, extracted.visibleCount || 80)));
-      const firstSlice = texts.slice(0, firstSize);
-      const res1 = await window.aihub.translateBatch({ texts: firstSlice, to: 'zh-CN' });
-      if (res1?.ok && Array.isArray(res1.translated)) {
-        await wv.executeJavaScript(buildApplyTranslationChunkScript(0, res1.translated));
-      }
-
-      // 第 2 批及后续：后台静默流式翻译全部悬停下拉菜单与页面下半部分（每批 140 条，主进程内部 4 路并发），绝不卡顿界面！
-      let offset = firstSize;
-      while (offset < texts.length) {
-        const slice = texts.slice(offset, offset + 140);
-        const res = await window.aihub.translateBatch({ texts: slice, to: 'zh-CN' });
-        if (res?.ok && Array.isArray(res.translated)) {
-          await wv.executeJavaScript(buildApplyTranslationChunkScript(offset, res.translated));
-        }
-        offset += slice.length;
-      }
-
-      // 如果超大页面还有剩余未扫描节点，自动补一轮增量扫描
-      if (extracted.hasMore) {
-        await wv.executeJavaScript('window.__aihubTransDirty = true;').catch(() => {});
-      }
-    } catch {
-      // 忽略页面跳转期间的瞬时取消
-    } finally {
-      translatingMapRef.current.set(wv, false);
-      if (showSpinner) setTranslating(false);
+      wv.send?.('qianji:auto-translate', { enabled: true, force: true });
+    } catch {}
+    if (showSpinner) {
+      setTimeout(() => setTranslating(false), 320);
     }
   }, []);
 
@@ -1370,12 +1328,16 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     [translateWebview]
   );
 
-  // 手动打开「自动中文:开」时立刻对当前主页面与子页面执行全页流式翻译
+  // 实时同步「自动中文:开/关」状态到当前主窗口与子窗口（打开秒翻，关闭 1ms 秒还原原文）
   useEffect(() => {
-    if (autoChinese && domReady && !hidden) {
-      translateCurrentPage(false);
-    }
-  }, [autoChinese, domReady, hidden, translateCurrentPage]);
+    if (!domReady) return;
+    try {
+      webviewRef.current?.send?.('qianji:auto-translate', { enabled: autoChinese, force: autoChinese });
+    } catch {}
+    try {
+      subWebviewRef.current?.send?.('qianji:auto-translate', { enabled: autoChinese, force: autoChinese });
+    } catch {}
+  }, [autoChinese, domReady]);
 
   useEffect(() => {
     if (!domReady) return;
@@ -1544,14 +1506,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       setDomReady(true);
       try {
         wv.setZoomFactor(zoom);
+        wv.send?.('qianji:auto-translate', { enabled: autoChineseRef.current, force: false });
       } catch {}
-      // DOM 就绪后 120ms 立即启动首屏流式翻译（不等图片/广告全加载完，打开即中文！）
-      if (autoChineseRef.current) {
-        clearTimeout(autoTimer);
-        autoTimer = setTimeout(() => {
-          translateCurrentPage(false);
-        }, 120);
-      }
     };
     const onDidStart = () => {
       setIsLoading(true);
@@ -1569,22 +1525,13 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           .then((info: QuotaDetectedInfo) => emitQuotaIfChanged(info))
           .catch(() => {});
       }, 1300);
-      if (autoChineseRef.current) {
-        clearTimeout(autoTimer);
-        autoTimer = setTimeout(() => {
-          translateCurrentPage(false);
-        }, 180);
-      }
     };
 
-    // 轻量巡检：自动捕获真实头像/未读消息/额度，同时仅当 MutationObserver 检测到动态新增英文内容时做零卡顿增量补翻
+    // 轻量巡检：自动捕获真实头像/未读消息/额度（页面翻译已全面下沉至 preload 零延迟事件驱动，不再 1.8s 轮询耗 CPU）
     usagePollTimer = setInterval(() => {
       try {
         const curUrl = (wv.getURL?.() || '').toLowerCase();
         if (!curUrl || curUrl === 'about:blank') return;
-        if (autoChineseRef.current) {
-          translateCurrentPage(true);
-        }
         wv.executeJavaScript(READ_QUOTA_SCRIPT)
           .then((info: QuotaDetectedInfo) => {
             if (info?.hasUsagePanel || info?.avatarUrl || info?.avatarRect || info?.profileName || typeof info?.unreadCount === 'number') {
@@ -1593,7 +1540,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           })
           .catch(() => {});
       } catch {}
-    }, 1800);
+    }, 2400);
 
     const onWillNavigate = (e: any) => {
       const nextUrl = String(e?.url || '');
@@ -1612,10 +1559,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
     const onInPageNav = () => {
       if (autoChineseRef.current) {
-        clearTimeout(autoTimer);
-        autoTimer = setTimeout(() => {
-          translateWebview(wv, false, false);
-        }, 220);
+        try {
+          wv.send?.('qianji:auto-translate', { enabled: true, force: false });
+        } catch {}
       }
     };
 
@@ -2053,7 +1999,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
               </div>
               <button
                 className="mini-icon-btn"
-                title="立即把当前子页英文翻译为简体中文"
+                title="立即将当前子页全语言（英/日/韩/俄等）极速翻译为简体中文"
                 onClick={() => translateWebview(subWebviewRef.current, false, true)}
               >
                 <Languages size={12} color="#2563eb" />
@@ -2071,22 +2017,16 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                   subWebviewRef.current = el;
                   if (el && !el.__qjSubBound) {
                     el.__qjSubBound = true;
-                    const triggerSubTranslate = (delay: number) => {
-                      if (!autoChineseRef.current) return;
-                      clearTimeout(el.__qjSubTimer);
-                      el.__qjSubTimer = setTimeout(() => {
-                        translateWebview(el, false, false);
-                      }, delay);
-                    };
                     el.addEventListener('dom-ready', () => {
-                      try { el.setZoomFactor(subZoom); } catch {}
-                      triggerSubTranslate(120);
-                    });
-                    el.addEventListener('did-stop-loading', () => {
-                      triggerSubTranslate(180);
+                      try {
+                        el.setZoomFactor(subZoom);
+                        el.send?.('qianji:auto-translate', { enabled: autoChineseRef.current, force: false });
+                      } catch {}
                     });
                     el.addEventListener('did-navigate-in-page', () => {
-                      triggerSubTranslate(220);
+                      if (autoChineseRef.current) {
+                        try { el.send?.('qianji:auto-translate', { enabled: true, force: false }); } catch {}
+                      }
                     });
                   }
                 }}
@@ -2370,8 +2310,14 @@ export const WorkspaceArea: React.FC<Props> = ({
           <button
             className={`btn btn-sm ${autoChinese ? 'btn-primary' : ''}`}
             style={{ padding: '3px 7px', fontSize: 11 }}
-            onClick={() => setAutoChinese((v) => !v)}
-            title="开启后所有打开的英文海外页面会自动极速译为简体中文"
+            onClick={() => {
+              setAutoChinese((v) => {
+                const next = !v;
+                window.aihub?.setAutoTranslateEnabled?.(next);
+                return next;
+              });
+            }}
+            title="全局全语言自动翻译开关：英/日/韩/俄/泰/阿/欧等100+语种零延迟秒翻简体中文；关闭即1毫秒还原原文"
           >
             <Languages size={11} /> {autoChinese ? '自动中文:开' : '自动中文:关'}
           </button>

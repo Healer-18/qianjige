@@ -625,11 +625,12 @@ export interface AihubBridge {
     translated?: string;
     error?: string;
   }>;
-  translateBatch: (params: { texts: string[]; to?: string }) => Promise<{
+  translateBatch: (params: { texts: string[]; to?: string; sl?: string }) => Promise<{
     ok: boolean;
     translated: string[];
     error?: string;
   }>;
+  setAutoTranslateEnabled?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
   fetchAvatarDataUrl: (params: {
     partition?: string;
     url?: string;

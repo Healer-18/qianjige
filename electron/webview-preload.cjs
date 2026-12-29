@@ -8,6 +8,9 @@
     if (fp) {
       webFrame.executeJavaScript(buildInjectionScript(fp)).catch(() => {});
     }
+    // 零延迟全语言流式自动翻译引擎（英/日/韩/俄/泰/阿/欧等 100+ 语言 -> 简体中文，直连主进程持久化高速缓存）
+    const { installWebviewTranslator } = require('./webview-translate.cjs');
+    installWebviewTranslator(ipcRenderer);
   } catch {}
 
   // 支持 Shift + 鼠标滚轮左右平移宽屏页面（如抖音创作者中心、B站创作中心等），并在页面内容超出窗口宽度时自动允许底部横向滚动条
