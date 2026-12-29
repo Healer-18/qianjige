@@ -1030,7 +1030,7 @@ export default function App() {
   // 收到页面自动扫描捕获的真实登录态、账号个人头像、设定名称与官方额度状态时实时更新
   const handleQuotaDetected = useCallback((accountId: string, info: QuotaDetectedInfo) => {
     const nowStr = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    const BAD_NAV_NAMES = /^(作品|我的作品|笔记|我的笔记|精选|推荐|关注|粉丝|朋友|直播|放映厅|消息|通知|投稿|充钻石|客户端|壁纸|首页|发现|全部|退出登录)$/;
+    const BAD_NAV_NAMES = /^(作品|我的作品|笔记|我的笔记|精选|推荐|为你推荐|关注|关注中|粉丝|朋友|直播|短剧|活动|公司|放映厅|消息|通知|投稿|充钻石|获取金币|获取应用|下载应用|领券中心|优惠券|客户端|壁纸|首页|发现|全部|退出登录|Get Coins|Get App|Short dramas|For You|Activity|Company|Explore|Shop|Profile|Messages|Upload|LIVE|Friends|Following|More|Search)$/i;
     setState((prev) => ({
       ...prev,
       accounts: prev.accounts.map((a) => {

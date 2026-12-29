@@ -578,7 +578,7 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
   if (loggedIn) {
     try {
 
-      const INVALID_NAMES = /^(已连接|空闲中|在线|离线|连接中|等待价格更新|编辑|设置|通用|登录|注册|首页|发现|消息|搜索|聊天|主聊天|旁聊|频道|全部|升级|帮助|更多|返回|关闭|取消|确定|作品|我的作品|笔记|我的笔记|个人主页|我的|精选|推荐|关注|粉丝|朋友|直播|放映厅|通知|投稿|充钻石|客户端|壁纸|创作中心|创作者中心|收藏|历史|喜欢|我的喜欢|我的收藏|观看历史|稍后再看|我的预约|我的订单|下载|评论|分享|点赞|热搜|动态|大会员|番剧|游戏|音乐|舞蹈|知识|科技|美食|娱乐|新闻|视频|图文|发布|退出登录|保存登录信息|AI抖音|新对话|发起新对话|个人中心|账号|设置中心|免费版|专业版|connected|idle|online|offline|busy|thinking|edit|settings|general|login|sign in|sign up|home|explore|following|friends|live|chat|new chat|search|upgrade|more|profile|account|messages|notifications|upload|works|videos|likes|favorites|history|download|log out|logout|free|pro|plus)$/i;
+      const INVALID_NAMES = /^(已连接|空闲中|在线|离线|连接中|等待价格更新|编辑|设置|通用|登录|注册|首页|发现|消息|搜索|聊天|主聊天|旁聊|频道|全部|升级|帮助|更多|返回|关闭|取消|确定|作品|我的作品|笔记|我的笔记|个人主页|我的|精选|推荐|为你推荐|关注|关注中|粉丝|朋友|直播|短剧|活动|公司|放映厅|通知|投稿|充钻石|获取金币|获取应用|下载应用|领券中心|优惠券|客户端|壁纸|创作中心|创作者中心|收藏|历史|喜欢|我的喜欢|我的收藏|观看历史|稍后再看|我的预约|我的订单|下载|评论|分享|点赞|热搜|动态|大会员|番剧|游戏|音乐|舞蹈|知识|科技|美食|娱乐|新闻|视频|图文|发布|退出登录|保存登录信息|AI抖音|新对话|发起新对话|个人中心|账号|设置中心|免费版|专业版|connected|idle|online|offline|busy|thinking|edit|settings|general|login|sign in|sign up|home|explore|for you|following|friends|live|short dramas|activity|company|get coins|get app|chat|new chat|search|upgrade|more|profile|account|messages|notifications|upload|works|videos|likes|favorites|history|download|log out|logout|free|pro|plus|shop|orders|categories|coupon center)$/i;
       const cleanName = (s) => {
         const t = (s || '').replace(/\s+/g, ' ').trim();
         if (!t || t.length < 1 || t.length > 24) return '';
@@ -890,13 +890,37 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
         const nm = cleanName(nickEl?.textContent || '');
         if (nm) profileName = nm;
       }
-      // 6. TikTok 专属：右上角个人头像
+      // 6. TikTok 专属：优先读取页面内嵌官方水合数据（#__UNIVERSAL_DATA_FOR_REHYDRATION__）与个人主页链接，100% 拿真实昵称与头像，绝不误抓左下角「获取金币 / Get Coins」！
       else if (host.includes('tiktok.com')) {
-        const im = document.querySelector('[data-e2e="profile-icon"] img');
-        if (im && isValidImg(im, 24, 70)) pickedEl = im;
-        const nickEl = document.querySelector('[data-e2e="user-subtitle"], [data-e2e="user-title"]');
-        const nm = cleanName(nickEl?.textContent || '');
-        if (nm) profileName = nm;
+        try {
+          const uniEl = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__') || document.getElementById('SIGI_STATE');
+          if (uniEl && uniEl.textContent) {
+            const parsed = JSON.parse(uniEl.textContent);
+            const appCtx = parsed?.['__DEFAULT_SCOPE__']?.['webapp.app-context'] || parsed?.AppContext?.appContext || {};
+            const u = appCtx?.user || parsed?.UserModule?.users?.[appCtx?.user?.uniqueId];
+            if (u && (u.uid || u.secUid || u.uniqueId)) {
+              const nm = cleanName(u.nickName || u.nickname || (u.uniqueId ? '@' + u.uniqueId : ''));
+              if (nm) profileName = nm;
+              const av = Array.isArray(u.avatarUri) ? u.avatarUri[0] : (u.avatarUri || u.avatarThumb || u.avatarMedium || '');
+              if (av && /^https?:\/\//i.test(av)) avatarUrl = av;
+            }
+          }
+        } catch {}
+        const navProf = document.querySelector('a[data-e2e="nav-profile"], [data-e2e="profile-icon"]');
+        if (navProf) {
+          const im = navProf.querySelector('img');
+          if (!avatarUrl && im && isValidImg(im, 20, 72)) pickedEl = im;
+          if (!profileName) {
+            const href = navProf.getAttribute('href') || '';
+            const hm = href.match(/\/@([A-Za-z0-9._-]{2,30})/);
+            if (hm && cleanName(hm[1])) profileName = hm[1];
+          }
+        }
+        if (!profileName) {
+          const nickEl = document.querySelector('[data-e2e="user-subtitle"], [data-e2e="user-title"]');
+          const nm = cleanName(nickEl?.textContent || '');
+          if (nm) profileName = nm;
+        }
       }
       // 7. ChatGPT / Claude / 今日头条专属
       else if (host.includes('chatgpt.com') || host.includes('openai.com') || host.includes('claude.ai')) {
@@ -915,8 +939,9 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
         if (nm) profileName = nm;
       }
 
-      // 8. Muse 专属 & 其他 AI 平台（DeepSeek / 豆包 / Kimi / Grok / 通义千问等）：严格限定角落/侧栏，禁止扫主内容区
-      if (!pickedEl && !avatarUrl) {
+      // 8. Muse 专属 & 其他 AI 平台（DeepSeek / 豆包 / Kimi / Grok / 通义千问等）：严格禁止在自媒体社交站运行通用角落扫描（彻底杜绝 TikTok 误抓「获取金币」等按钮！）
+      const isSocialPlatform = /tiktok\.com|douyin\.com|xiaohongshu\.com|bilibili\.com|youtube\.com|x\.com|twitter\.com|toutiao\.com/i.test(host);
+      if (!pickedEl && !avatarUrl && !isSocialPlatform) {
         const isMuse = host.includes('muse.ai');
         const candidates = [];
         const nodes = Array.from(document.querySelectorAll('img, canvas, video, [style*="background-image"]'));

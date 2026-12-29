@@ -6,7 +6,7 @@ const tcpNet = require('net');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
 const { SingBoxManager } = require('./singbox.cjs');
-const { buildFingerprintForPartition, buildAcceptLanguageHeader } = require('./fingerprint.cjs');
+const { buildFingerprintForPartition, buildAcceptLanguageHeader, buildInjectionScript } = require('./fingerprint.cjs');
 const { applyFingerprintWhenReady, buildUserAgent } = require('./fingerprint-apply.cjs');
 
 // 同一窗口同样的指纹只应用一次（避免多余的重载）；指纹变化(如国家改了)才会重新应用
@@ -993,7 +993,8 @@ function registerIpcHandlers() {
   ipcMain.on('fingerprint:get-self', (event) => {
     try {
       const ses = event.sender?.session;
-      event.returnValue = getFingerprintForSession(ses) || buildFingerprintForPartition('default', 'SYS');
+      const fp = getFingerprintForSession(ses) || buildFingerprintForPartition('default', 'SYS');
+      event.returnValue = { fp, script: buildInjectionScript(fp) };
     } catch {
       event.returnValue = null;
     }
