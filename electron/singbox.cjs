@@ -208,10 +208,7 @@ function inferCountryCodeFromMapping(m) {
   if (/剩余流量|距离下次重置|过期时间|套餐到期|官方网址|官网|最新域名|公告|续费|重置流量/i.test(text)) {
     return '';
   }
-  const rawCc = String(m?.countryCode || '').trim().toUpperCase();
-  if (rawCc && rawCc !== 'AUTO' && rawCc !== 'UN' && /^[A-Z]{2}$/.test(rawCc)) {
-    return rawCc === 'UK' ? 'GB' : rawCc;
-  }
+  // 优先按真实节点名称识别国家（纠正旧版 URL 编码/Base64 误判成 DE 的历史数据）
   if (/日本|东京|大阪|埼玉|\bJP\b|Japan|Tokyo|Osaka/i.test(text)) return 'JP';
   if (/美国|洛杉矶|硅谷|西雅图|圣何塞|纽约|\bUS\b|\bUSA\b|United States|America/i.test(text)) return 'US';
   if (/香港|\bHK\b|Hong\s?Kong/i.test(text)) return 'HK';
@@ -219,11 +216,25 @@ function inferCountryCodeFromMapping(m) {
   if (/台湾|台北|\bTW\b|Taiwan/i.test(text)) return 'TW';
   if (/韩国|首尔|\bKR\b|Korea/i.test(text)) return 'KR';
   if (/英国|伦敦|\bGB\b|\bUK\b|Britain|London/i.test(text)) return 'GB';
-  if (/德国|法兰克福|\bDE\b|Germany/i.test(text)) return 'DE';
-  if (/法国|巴黎|\bFR\b|France/i.test(text)) return 'FR';
+  if (/德国|法兰克福|\bDE\b|Germany|Frankfurt/i.test(text)) return 'DE';
+  if (/法国|巴黎|\bFR\b|France|Paris/i.test(text)) return 'FR';
   if (/荷兰|阿姆斯特丹|\bNL\b|Netherlands/i.test(text)) return 'NL';
   if (/加拿大|多伦多|温哥华|\bCA\b|Canada/i.test(text)) return 'CA';
   if (/澳洲|澳大利亚|悉尼|\bAU\b|Australia/i.test(text)) return 'AU';
+  if (/墨西哥|\bMX\b|Mexico/i.test(text)) return 'MX';
+  if (/哥伦比亚|\bCO\b|Colombia/i.test(text)) return 'CO';
+  if (/阿根廷|\bAR\b|Argentina/i.test(text)) return 'AR';
+  if (/俄罗斯|\bRU\b|Russia/i.test(text)) return 'RU';
+  if (/土耳其|\bTR\b|Turkey/i.test(text)) return 'TR';
+  if (/印度|\bIN\b|India/i.test(text)) return 'IN';
+  if (/乌克兰|\bUA\b|Ukraine/i.test(text)) return 'UA';
+
+  // 若节点名称是具体中文/英文地名但不在以上列表，避免误信旧版误判的 DE/JP
+  if (/^节点-\d+/.test(String(m?.label || '').trim())) return '';
+  const rawCc = String(m?.countryCode || '').trim().toUpperCase();
+  if (rawCc && rawCc !== 'AUTO' && rawCc !== 'UN' && /^[A-Z]{2}$/.test(rawCc)) {
+    return rawCc === 'UK' ? 'GB' : rawCc;
+  }
   return '';
 }
 

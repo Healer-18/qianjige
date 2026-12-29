@@ -74,16 +74,37 @@ function parseProxyLines(rawLines: string[], source: ProxyNode['source']): Proxy
       } catch {
         label = hashPart.trim();
       }
+    } else if (lower.startsWith('vmess://')) {
+      try {
+        const b64 = line.slice(8).split('#')[0].trim().replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(b64);
+        const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+        const obj = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+        if (obj?.ps) {
+          label = String(obj.ps).trim();
+          region = label.slice(0, 14);
+        }
+      } catch {}
     }
 
-    if (/日本|JP|Tokyo|大阪/i.test(line)) countryCode = 'JP';
-    else if (/台湾|TW|Taipei/i.test(line)) countryCode = 'TW';
-    else if (/香港|HK|Hong/i.test(line)) countryCode = 'HK';
-    else if (/美国|US|America|洛杉矶|硅谷/i.test(line)) countryCode = 'US';
-    else if (/新加坡|SG|Singapore/i.test(line)) countryCode = 'SG';
-    else if (/英国|UK|GB|London/i.test(line)) countryCode = 'UK';
-    else if (/韩国|KR|Seoul/i.test(line)) countryCode = 'KR';
-    else if (/德国|DE|Frankfurt/i.test(line)) countryCode = 'DE';
+    // 严格按解码后的节点名称识别国家（绝不能对未解码的 Base64/URL 正文正则匹配，否则会把所有节点误判成 DE/JP！）
+    const nameText = `${label} ${region}`;
+    if (!/剩余流量|距离下次重置|过期时间|套餐到期|官方网址|官网|最新域名|公告|续费|重置流量/i.test(nameText)) {
+      if (/日本|东京|大阪|\bJP\b|Japan|Tokyo|Osaka/i.test(nameText)) countryCode = 'JP';
+      else if (/台湾|台北|\bTW\b|Taiwan|Taipei/i.test(nameText)) countryCode = 'TW';
+      else if (/香港|\bHK\b|Hong\s?Kong/i.test(nameText)) countryCode = 'HK';
+      else if (/美国|洛杉矶|硅谷|西雅图|圣何塞|纽约|\bUS\b|\bUSA\b|America/i.test(nameText)) countryCode = 'US';
+      else if (/新加坡|狮城|\bSG\b|Singapore/i.test(nameText)) countryCode = 'SG';
+      else if (/英国|伦敦|\bUK\b|\bGB\b|Britain|London/i.test(nameText)) countryCode = 'GB';
+      else if (/韩国|首尔|\bKR\b|Korea|Seoul/i.test(nameText)) countryCode = 'KR';
+      else if (/德国|法兰克福|\bDE\b|Germany|Frankfurt/i.test(nameText)) countryCode = 'DE';
+      else if (/法国|巴黎|\bFR\b|France|Paris/i.test(nameText)) countryCode = 'FR';
+      else if (/荷兰|阿姆斯特丹|\bNL\b|Netherlands/i.test(nameText)) countryCode = 'NL';
+      else if (/加拿大|多伦多|温哥华|\bCA\b|Canada/i.test(nameText)) countryCode = 'CA';
+      else if (/澳洲|澳大利亚|悉尼|\bAU\b|Australia/i.test(nameText)) countryCode = 'AU';
+      else if (/墨西哥|\bMX\b|Mexico/i.test(nameText)) countryCode = 'MX';
+      else if (/哥伦比亚|\bCO\b|Colombia/i.test(nameText)) countryCode = 'CO';
+    }
 
     created.push({
       id: `px-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
