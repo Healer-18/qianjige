@@ -1035,6 +1035,17 @@ export default function App() {
       ...prev,
       accounts: prev.accounts.map((a) => {
         if (a.id !== accountId) return a;
+        // 预加载层推送的纯实时未读更新：只更新未读数字与消息摘要，绝不误改登录态、头像与名称
+        if (info.unreadOnly) {
+          const nextUnread = typeof info.unreadCount === 'number' ? info.unreadCount : a.unreadCount;
+          const nextUnreadPreview = nextUnread && nextUnread > 0 ? (info.unreadPreview || a.unreadPreview) : undefined;
+          if (nextUnread === a.unreadCount && nextUnreadPreview === a.unreadPreview) return a;
+          return {
+            ...a,
+            unreadCount: nextUnread,
+            unreadPreview: nextUnreadPreview
+          };
+        }
         const isBadName = BAD_NAV_NAMES.test((a.name || '').trim());
         let nextName = isBadName ? `${a.platform}-账号` : a.name;
         if (info.loggedIn && info.profileName) {

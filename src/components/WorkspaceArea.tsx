@@ -42,6 +42,7 @@ export interface QuotaDetectedInfo {
   profileName?: string;
   unreadCount?: number;
   unreadPreview?: string;
+  unreadOnly?: boolean;
 }
 
 export interface ReplySnapshot {
@@ -503,7 +504,8 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
     }
   } catch {}
 
-  let loggedIn = !isLoginUrl && !hasBigLoginForm && !hasCornerLoginBtn && (hasChatBox || document.cookie.length > 20 || bodyHead.length > 160);
+  const isSoulAuthed = host.includes('soulapp.cn') && !isLoginUrl && !hasBigLoginForm && (/\/chat|\/square|\/home/i.test(location.pathname) || Boolean(document.querySelector('img[src*="soul"], [class*="avatar"], [class*="chat"]')));
+  let loggedIn = isSoulAuthed || (!isLoginUrl && !hasBigLoginForm && !hasCornerLoginBtn && (hasChatBox || document.cookie.length > 20 || bodyHead.length > 160));
 
   let hasUsagePanel = false;
   let percent = undefined;
@@ -775,18 +777,32 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
       // 只有在上面同源接口还没同时拿到头像和昵称时，再走各平台专属 DOM 抓取补充
       let pickedEl = null;
 
-      // 1. 抖音 & 抖音创作者中心专属精准抓取：绝不误抓视频流里的作者头像或「作品/精选/投稿」
+      // 1. 抖音 & 抖音创作者中心专属精准抓取（严格限定本人接口/本人顶栏区域，绝不误抓视频流作者或评论区昵称！）
       if ((!avatarUrl || !profileName) && host.includes('douyin.com')) {
         if (host.includes('creator.douyin.com')) {
-          const avs = Array.from(document.querySelectorAll('img')).filter((im) => {
+          const avs = Array.from(document.querySelectorAll('header img, [class*="header"] img')).filter((im) => {
             const r = im.getBoundingClientRect();
-            return r.top >= 0 && r.top < 86 && r.left > vw * 0.80 && isValidImg(im, 22, 64) && isCircularNode(im);
+            return r.top >= 0 && r.top < 86 && r.left > vw * 0.72 && isValidImg(im, 22, 64) && isCircularNode(im);
           });
           avs.sort((a, b) => b.getBoundingClientRect().left - a.getBoundingClientRect().left);
-          if (avs[0]) pickedEl = avs[0];
-          const nickEl = document.querySelector('[class*="name"], [class*="nickname"], [class*="user-name"]');
-          const nm = cleanName(nickEl?.textContent || '');
-          if (nm) profileName = nm;
+          if (avs[0]) {
+            pickedEl = avs[0];
+            const hdr = avs[0].closest('header, [class*="header"]');
+            if (hdr && !profileName) {
+              const avR = avs[0].getBoundingClientRect();
+              const tw = document.createTreeWalker(hdr, NodeFilter.SHOW_TEXT);
+              let tn;
+              while ((tn = tw.nextNode())) {
+                const txt = cleanName(tn.nodeValue);
+                if (!txt) continue;
+                const pr = tn.parentElement?.getBoundingClientRect();
+                if (pr && Math.abs(pr.top - avR.top) <= 28 && pr.left >= avR.left - 180 && pr.left <= avR.right + 160) {
+                  profileName = txt;
+                  break;
+                }
+              }
+            }
+          }
         }
         // 1a. 若右上角个人资料浮层已展开（含「关注」「粉丝」「退出登录」），精准抓浮层内的真实头像与昵称（如 Y..）
         const divs = Array.from(document.querySelectorAll('div, section'));
@@ -866,31 +882,30 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
           }
         }
       }
-      // 3. B站专属：右上角头像 + 浮层/主页昵称
+      // 3. B站专属：严格仅信官方 /x/web-interface/nav 本人接口与右上角本人头像，绝不读 #h-name（防止逛别人主页把别人 UP 名抓成自己！）
       else if (host.includes('bilibili.com')) {
         const im = document.querySelector('.header-avatar-wrap img, .bili-avatar img');
-        if (im && isValidImg(im, 24, 90)) pickedEl = im;
-        const nickEl = document.querySelector('.v-popover-content .nickname-item, .avatar-panel-popover .nickname-item, #h-name');
-        const nm = cleanName(nickEl?.textContent || '');
-        if (nm) profileName = nm;
+        if (!avatarUrl && im && isValidImg(im, 24, 90)) pickedEl = im;
+        if (!profileName) {
+          const nickEl = document.querySelector('.v-popover-content .nickname-item, .avatar-panel-popover .nickname-item');
+          const nm = cleanName(nickEl?.textContent || '');
+          if (nm) profileName = nm;
+        }
       }
-      // 4. 小红书专属：左侧栏个人入口头像 + 主页昵称
+      // 4. 小红书专属：严格仅信本人登录状态接口与左侧栏本人主页头像，绝不读页面通用 .user-name（防止逛别人笔记抓错作者名！）
       else if (host.includes('xiaohongshu.com')) {
         const im = document.querySelector('a[href*="/user/profile/"] img, .side-bar img.avatar-img');
-        if (im && isValidImg(im, 22, 80)) pickedEl = im;
-        const nickEl = document.querySelector('.user-info .user-name, .info-part .user-name');
-        const nm = cleanName(nickEl?.textContent || '');
-        if (nm) profileName = nm;
+        if (!avatarUrl && im && isValidImg(im, 22, 80)) pickedEl = im;
       }
-      // 5. YouTube 专属：右上角 #avatar-btn + 展开菜单频道名
+      // 5. YouTube 专属：仅信右上角本人头像与账号下拉面板本人频道名
       else if (host.includes('youtube.com')) {
         const im = document.querySelector('button#avatar-btn img, #avatar-btn img');
         if (im && isValidImg(im, 24, 70)) pickedEl = im;
-        const nickEl = document.querySelector('#account-name, #channel-handle');
+        const nickEl = document.querySelector('ytd-active-account-header-renderer #account-name, ytd-active-account-header-renderer #channel-handle');
         const nm = cleanName(nickEl?.textContent || '');
         if (nm) profileName = nm;
       }
-      // 6. TikTok 专属：优先读取页面内嵌官方水合数据（#__UNIVERSAL_DATA_FOR_REHYDRATION__）与个人主页链接，100% 拿真实昵称与头像，绝不误抓左下角「获取金币 / Get Coins」！
+      // 6. TikTok 专属：严格仅信官方水合数据本人的 uid/nickName 与左侧栏本人 nav-profile 链接（绝不读通用 user-title 防止逛别人主页抓错人！）
       else if (host.includes('tiktok.com')) {
         try {
           const uniEl = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__') || document.getElementById('SIGI_STATE');
@@ -898,7 +913,7 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
             const parsed = JSON.parse(uniEl.textContent);
             const appCtx = parsed?.['__DEFAULT_SCOPE__']?.['webapp.app-context'] || parsed?.AppContext?.appContext || {};
             const u = appCtx?.user || parsed?.UserModule?.users?.[appCtx?.user?.uniqueId];
-            if (u && (u.uid || u.secUid || u.uniqueId)) {
+            if (u && (u.uid || u.secUid)) {
               const nm = cleanName(u.nickName || u.nickname || (u.uniqueId ? '@' + u.uniqueId : ''));
               if (nm) profileName = nm;
               const av = Array.isArray(u.avatarUri) ? u.avatarUri[0] : (u.avatarUri || u.avatarThumb || u.avatarMedium || '');
@@ -916,11 +931,27 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
             if (hm && cleanName(hm[1])) profileName = hm[1];
           }
         }
-        if (!profileName) {
-          const nickEl = document.querySelector('[data-e2e="user-subtitle"], [data-e2e="user-title"]');
-          const nm = cleanName(nickEl?.textContent || '');
-          if (nm) profileName = nm;
-        }
+      }
+      // 6b. Soul 网页版专属：仅抓最左侧导航栏顶部的本人圆形头像与本地登录存储中的本人昵称（绝不抓消息列表里的好友昵称如「也许」！）
+      else if (host.includes('soulapp.cn')) {
+        try {
+          const leftSelfAvs = Array.from(document.querySelectorAll('img')).filter((im) => {
+            const r = im.getBoundingClientRect();
+            return r.left >= 0 && r.left < 96 && r.top >= 0 && r.top < 150 && isValidImg(im, 26, 76) && isCircularNode(im);
+          });
+          if (leftSelfAvs[0]) pickedEl = leftSelfAvs[0];
+          for (const store of [localStorage, sessionStorage]) {
+            for (let i = 0; i < store.length && !profileName; i++) {
+              const k = store.key(i) || '';
+              if (!/user|self|profile|account|login|soul/i.test(k)) continue;
+              const val = store.getItem(k) || '';
+              if (val.length < 15 || val.length > 30000) continue;
+              if (!/(userId|userIdEcpt|signature|soulId|self)/i.test(val)) continue;
+              const mN = val.match(/"(?:signature|nickName|nickname|userName)"\s*:\s*"([^"\\]{1,24})"/);
+              if (mN && cleanName(mN[1])) profileName = cleanName(mN[1]);
+            }
+          }
+        } catch {}
       }
       // 7. ChatGPT / Claude / 今日头条专属
       else if (host.includes('chatgpt.com') || host.includes('openai.com') || host.includes('claude.ai')) {
@@ -933,53 +964,25 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
         }
       } else if (host.includes('toutiao.com')) {
         const im = document.querySelector('.user-icon img, .avatar img, .auth-avatar img');
-        if (im && isValidImg(im, 22, 80)) pickedEl = im;
-        const nickEl = document.querySelector('.user-name, .auth-name');
-        const nm = cleanName(nickEl?.textContent || '');
-        if (nm) profileName = nm;
+        if (!avatarUrl && im && isValidImg(im, 22, 80)) pickedEl = im;
       }
 
-      // 8. Muse 专属 & 其他 AI 平台（DeepSeek / 豆包 / Kimi / Grok / 通义千问等）：严格禁止在自媒体社交站运行通用角落扫描（彻底杜绝 TikTok 误抓「获取金币」等按钮！）
-      const isSocialPlatform = /tiktok\.com|douyin\.com|xiaohongshu\.com|bilibili\.com|youtube\.com|x\.com|twitter\.com|toutiao\.com/i.test(host);
-      if (!pickedEl && !avatarUrl && !isSocialPlatform) {
-        const isMuse = host.includes('muse.ai');
+      // 8. 仅对 Muse 右侧个人专属卡片执行视觉定位抓昵称（其他任意平台严格宁缺毋滥，绝不瞎猜角落旁边的按钮文字！）
+      if (!pickedEl && !avatarUrl && host.includes('muse.ai')) {
         const candidates = [];
         const nodes = Array.from(document.querySelectorAll('img, canvas, video, [style*="background-image"]'));
         for (const el of nodes) {
-          if (!isValidImg(el, 24, isMuse ? 220 : 96)) continue;
+          if (!isValidImg(el, 48, 220)) continue;
           const rect = el.getBoundingClientRect();
-          const isRound = isCircularNode(el);
-          const clsStr = typeof el.className === 'string' ? el.className : '';
-          const altClass = ((el.getAttribute('alt') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + clsStr).toLowerCase();
-          const hasKeyword = /avatar|profile|头像|user-icon|portrait/.test(altClass);
-
-          const inMuseRightProfile = isMuse && rect.left > vw * 0.62 && rect.top < 360 && rect.width >= 52;
-          const inTopRightCorner = rect.top >= 0 && rect.top < 86 && rect.left > vw * 0.80;
-          const inBottomLeftCorner = rect.left >= 0 && rect.left < 260 && rect.bottom > vh - 110;
-
-          if (!inMuseRightProfile && !inTopRightCorner && !inBottomLeftCorner) continue;
-          if (!isRound && !hasKeyword && !inMuseRightProfile) continue;
-
-          let score = 0;
-          if (inMuseRightProfile) score += 80;
-          if (inBottomLeftCorner) score += 50;
-          if (inTopRightCorner) score += 45;
-          if (isRound) score += 35;
-          if (hasKeyword) score += 25;
-          if (el.tagName === 'IMG') score += 8;
-          candidates.push({ el, rect, score });
+          if (rect.left <= vw * 0.62 || rect.top >= 360) continue;
+          candidates.push({ el, rect, score: rect.width + (isCircularNode(el) ? 40 : 0) });
         }
-
         candidates.sort((a, b) => b.score - a.score);
         if (candidates[0]) {
           pickedEl = candidates[0].el;
           const bestRect = candidates[0].rect;
-          // 仅对 Muse 右侧大头像正下方 或 左下角个人条右侧提取昵称（顶栏右上角小头像绝不乱扫旁边导航词！）
-          const isMuseRight = isMuse && bestRect.left > vw * 0.62 && bestRect.width >= 52;
-          const isBottomLeft = bestRect.left < 260 && bestRect.bottom > vh - 110;
-          if (!profileName && (isMuseRight || isBottomLeft)) {
+          if (!profileName) {
             const avCx = bestRect.left + bestRect.width / 2;
-            const avCy = bestRect.top + bestRect.height / 2;
             const textCandidates = [];
             const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
             let tNode;
@@ -993,20 +996,11 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
               const r = parent.getBoundingClientRect();
               if (r.width < 6 || r.height < 10 || r.height > 48) continue;
               const tCx = r.left + r.width / 2;
-              const tCy = r.top + r.height / 2;
-              if (isMuseRight) {
-                const belowDistY = r.top - bestRect.bottom;
-                const horizAlign = Math.abs(tCx - avCx);
-                if (belowDistY >= -8 && belowDistY <= 72 && horizAlign <= 110) {
-                  const fs = parseFloat(getComputedStyle(parent).fontSize) || 14;
-                  textCandidates.push({ txt, score: 120 - belowDistY + fs * 2 });
-                }
-              } else if (isBottomLeft) {
-                const rightDistX = r.left - bestRect.right;
-                const vertAlign = Math.abs(tCy - avCy);
-                if (rightDistX >= -4 && rightDistX <= 120 && vertAlign <= 20) {
-                  textCandidates.push({ txt, score: 85 - rightDistX * 0.5 });
-                }
+              const belowDistY = r.top - bestRect.bottom;
+              const horizAlign = Math.abs(tCx - avCx);
+              if (belowDistY >= -8 && belowDistY <= 72 && horizAlign <= 110) {
+                const fs = parseFloat(getComputedStyle(parent).fontSize) || 14;
+                textCandidates.push({ txt, score: 120 - belowDistY + fs * 2 });
               }
             }
             textCandidates.sort((a, b) => b.score - a.score);
@@ -1032,98 +1026,107 @@ const READ_QUOTA_SCRIPT = String.raw`(async () => {
     } catch {}
   }
 
-  // 实时抓取未读私信 / 聊天消息数量与最新弹出的消息预览（适配抖音/小红书/B站/X/TikTok/今日头条及主流聊天页）
+  // 实时抓取未读私信 / 聊天消息数量与最新弹出的消息预览（优先复用预加载层的零延迟实时检测结果，确保不冲突且严格屏蔽「谁看过我/点赞/粉丝/金币」等非对话角标）
   let unreadCount = 0;
   let unreadPreview = '';
   if (loggedIn) {
     try {
-      const parseBadgeNum = (raw) => {
-        const s = (raw || '').trim();
-        if (!s) return 0;
-        const m = s.match(/^(\d{1,3})\+?$/);
-        if (!m) return 0;
-        const n = parseInt(m[1], 10);
-        return !Number.isNaN(n) && n > 0 && n <= 999 ? n : 0;
-      };
+      const liveUnread = window.__qjLatestUnread;
+      if (liveUnread && typeof liveUnread.unreadCount === 'number') {
+        unreadCount = liveUnread.unreadCount;
+        unreadPreview = liveUnread.unreadPreview || '';
+      } else {
+        const NON_CHAT_RE = /(谁看过我|看过我|访客|浏览|播放|点赞|赞过|喜欢|收藏|粉丝|关注|评论数|转发|分享|金币|钻石|会员|续费|积分|优惠券|领券|商品|购物车|订单|热搜|排名|等级|在线人数|views|likes|followers|following|subscribers|visitors|coins|cart|orders|功能上新)/i;
+        const parseBadgeNum = (raw) => {
+          const s = (raw || '').trim();
+          if (!s) return 0;
+          const m = s.match(/^(\d{1,3})\+?$/);
+          if (!m) return 0;
+          const n = parseInt(m[1], 10);
+          return !Number.isNaN(n) && n > 0 && n <= 999 ? n : 0;
+        };
 
-      // 1. 网页标题前缀未读数，如 "(2) 抖音"、"【3条新消息】"
-      const titleM = (document.title || '').match(/^[\(（\[]\s*(\d{1,3})\+?\s*[\)）\]]|(\d{1,3})\s*条(?:新|未读)消息/);
-      if (titleM) {
-        const tn = parseInt(titleM[1] || titleM[2] || '0', 10);
-        if (tn > unreadCount && tn <= 999) unreadCount = tn;
-      }
-
-      // 2. X / Twitter 私信与通知 aria-label
-      if (host.includes('x.com') || host.includes('twitter.com')) {
-        const els = document.querySelectorAll('[data-testid="AppTabBar_DirectMessage_Link"], [data-testid="AppTabBar_Notifications_Link"]');
-        for (const el of els) {
-          const al = el.getAttribute('aria-label') || '';
-          const m = al.match(/(\d{1,3})\s*(?:unread|条未读)/i);
-          if (m) unreadCount += parseInt(m[1], 10);
+        // 1. 网页标题前缀未读数，如 "(2) 抖音"、"收件箱 (3)"、"【3条新消息】"
+        const titleM =
+          (document.title || '').match(/^[\(（\[]\s*(\d{1,3})\+?\s*[\)）\]]/) ||
+          (document.title || '').match(/(?:收件箱|Inbox)\s*[\(（]\s*(\d{1,3})\+?\s*[\)）]/i) ||
+          (document.title || '').match(/(\d{1,3})\s*条(?:新|未读)消息/);
+        if (titleM) {
+          const tn = parseInt(titleM[1] || '0', 10);
+          if (tn > unreadCount && tn <= 999) unreadCount = tn;
         }
-      }
 
-      // 3. 抖音 / 小红书 / B站 / TikTok / 头条等顶栏与侧栏「消息 / 私信 / 通知」红色数字角标精准抓取
-      const navNodes = Array.from(document.querySelectorAll('header a, header button, header div, nav a, nav button, [class*="header"] div, [class*="side"] a, [class*="side"] div, [data-e2e*="message"], [data-e2e*="inbox"]'));
-      let maxNavMsgBadge = 0;
-      let checked = 0;
-      for (const el of navNodes) {
-        if (checked > 500) break;
-        const r = el.getBoundingClientRect();
-        if (r.width < 18 || r.height < 16 || r.width > 220 || r.height > 90) continue;
-        const inTopHeader = r.top >= 0 && r.top < 105 && r.left > vw * 0.55;
-        const inLeftNav = r.left >= 0 && r.left < 240 && r.top >= 0 && r.top < vh;
-        if (!inTopHeader && !inLeftNav) continue;
-        checked++;
+        // 2. X / Twitter 私信与通知 aria-label
+        if (host.includes('x.com') || host.includes('twitter.com')) {
+          const els = document.querySelectorAll('[data-testid="AppTabBar_DirectMessage_Link"], [data-testid="AppTabBar_Notifications_Link"]');
+          for (const el of els) {
+            const al = el.getAttribute('aria-label') || '';
+            const m = al.match(/(\d{1,3})\s*(?:unread|条未读)/i);
+            if (m) unreadCount += parseInt(m[1], 10);
+          }
+        }
 
-        const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
-        if (!txt || txt.length > 26) continue;
-        if (!/(消息|私信|通知|聊天|Inbox|Messages|Chat)/i.test(txt)) continue;
+        // 3. 抖音 / 小红书 / B站 / TikTok / Soul / 头条 / Gmail 等顶栏与侧栏「消息 / 私信 / 通知 / 收件箱」红色数字角标精准抓取
+        const navNodes = Array.from(document.querySelectorAll('header a, header button, header div, nav a, nav button, aside a, aside button, aside div, [class*="header"] div, [class*="side"] a, [class*="side"] div, [data-e2e*="message"], [data-e2e*="inbox"]'));
+        let maxNavMsgBadge = 0;
+        let checked = 0;
+        for (const el of navNodes) {
+          if (checked > 500) break;
+          const r = el.getBoundingClientRect();
+          if (r.width < 18 || r.height < 16 || r.width > 220 || r.height > 96) continue;
+          const inTopHeader = r.top >= 0 && r.top < 105 && r.left > vw * 0.50;
+          const inLeftNav = r.left >= 0 && r.left < 240 && r.top >= 0 && r.top < vh;
+          if (!inTopHeader && !inLeftNav) continue;
+          checked++;
 
-        // 提取紧贴在「消息 / 私信 / 通知」图标上的独立数字角标
-        const subs = el.querySelectorAll('span, sup, em, i, div');
-        for (const sub of subs) {
-          if (sub.children.length > 0) continue;
-          const n = parseBadgeNum(sub.textContent);
-          if (n > 0) {
-            const sr = sub.getBoundingClientRect();
-            if (sr.width >= 8 && sr.width <= 46 && sr.height >= 10 && sr.height <= 32) {
-              if (n > maxNavMsgBadge) maxNavMsgBadge = n;
+          const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length > 26) continue;
+          if (NON_CHAT_RE.test(txt)) continue;
+          if (!/(消息|私信|通知|聊天|收件箱|Inbox|Messages|Chat)/i.test(txt)) continue;
+
+          const subs = el.querySelectorAll('span, sup, em, i, div');
+          for (const sub of subs) {
+            if (sub.children.length > 0) continue;
+            const n = parseBadgeNum(sub.textContent);
+            if (n > 0) {
+              const sr = sub.getBoundingClientRect();
+              if (sr.width >= 8 && sr.width <= 46 && sr.height >= 10 && sr.height <= 32) {
+                if (n > maxNavMsgBadge) maxNavMsgBadge = n;
+              }
             }
           }
-        }
-        // 也支持像 "消息 2" 这种合并文本
-        const inlineM = txt.match(/(?:消息|私信|通知|Messages|Inbox)\s*(\d{1,3})\+?$|^(\d{1,3})\+?\s*(?:消息|私信|通知)/i);
-        if (inlineM) {
-          const n = parseInt(inlineM[1] || inlineM[2] || '0', 10);
-          if (n > maxNavMsgBadge && n <= 999) maxNavMsgBadge = n;
-        }
-      }
-      if (maxNavMsgBadge > unreadCount) unreadCount = maxNavMsgBadge;
-
-      // 4. 抖音右上角实时弹出的新私信通知卡片（含「回复」按钮），顺带抓取发信人与聊天内容摘要！
-      if (host.includes('douyin.com')) {
-        const popBtns = Array.from(document.querySelectorAll('button, div, span')).filter((b) => {
-          const t = (b.textContent || '').trim();
-          if (t !== '回复') return false;
-          const r = b.getBoundingClientRect();
-          return r.top > 40 && r.top < 260 && r.left > vw * 0.65 && r.width >= 24 && r.width <= 90;
-        });
-        if (popBtns[0]) {
-          let card = popBtns[0].parentElement;
-          for (let d = 0; d < 4 && card; d++) {
-            const cr = card.getBoundingClientRect();
-            if (cr.width >= 180 && cr.width <= 460 && cr.height >= 44 && cr.height <= 160) break;
-            card = card.parentElement;
+          const inlineM = txt.match(/(?:消息|私信|通知|聊天|收件箱|Messages|Inbox)\s*(\d{1,3})\+?$|^(\d{1,3})\+?\s*(?:消息|私信|通知|聊天|收件箱)/i);
+          if (inlineM) {
+            const n = parseInt(inlineM[1] || inlineM[2] || '0', 10);
+            if (n > maxNavMsgBadge && n <= 999) maxNavMsgBadge = n;
           }
-          if (card) {
-            const lines = (card.innerText || '')
-              .split(/\r?\n/)
-              .map((l) => l.trim())
-              .filter((l) => l && l !== '回复' && l !== '×' && l.length <= 42);
-            if (lines.length >= 2) unreadPreview = (lines[0] + ': ' + lines[1]).slice(0, 40);
-            else if (lines.length === 1) unreadPreview = lines[0].slice(0, 40);
-            if (unreadCount === 0 && unreadPreview) unreadCount = 1;
+        }
+        if (maxNavMsgBadge > unreadCount) unreadCount = maxNavMsgBadge;
+
+        // 4. 抖音右上角实时弹出的新私信通知卡片（含「回复」按钮），顺带抓取发信人与聊天内容摘要！
+        if (host.includes('douyin.com')) {
+          const popBtns = Array.from(document.querySelectorAll('button, div, span')).filter((b) => {
+            const t = (b.textContent || '').trim();
+            if (t !== '回复') return false;
+            const r = b.getBoundingClientRect();
+            return r.top > 40 && r.top < 260 && r.left > vw * 0.65 && r.width >= 24 && r.width <= 90;
+          });
+          if (popBtns[0]) {
+            let card = popBtns[0].parentElement;
+            for (let d = 0; d < 4 && card; d++) {
+              const cr = card.getBoundingClientRect();
+              if (cr.width >= 180 && cr.width <= 460 && cr.height >= 44 && cr.height <= 160) break;
+              card = card.parentElement;
+            }
+            if (card) {
+              const lines = (card.innerText || '')
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => l && l !== '回复' && l !== '×' && l.length <= 42);
+              if (lines.length >= 2) unreadPreview = (lines[0] + ': ' + lines[1]).slice(0, 40);
+              else if (lines.length === 1) unreadPreview = lines[0].slice(0, 40);
+              if (unreadCount === 0 && unreadPreview) unreadCount = 1;
+            }
           }
         }
       }
@@ -1631,6 +1634,22 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
 
+    // 监听预加载层推送的「零延迟实时未读消息/私信」事件（哪怕窗口在后台隐藏，收到新私信 <180ms 立即点亮左侧红点，且不误改登录状态！）
+    const onIpcMessage = (e: any) => {
+      if (e?.channel === 'qianji:unread') {
+        const payload = e.args?.[0];
+        if (payload && typeof payload.unreadCount === 'number') {
+          onQuotaDetected?.({
+            loggedIn: true,
+            unreadOnly: true,
+            unreadCount: payload.unreadCount,
+            unreadPreview: payload.unreadPreview || ''
+          });
+        }
+      }
+    };
+
+    wv.addEventListener('ipc-message', onIpcMessage);
     wv.addEventListener('did-start-loading', onDidStart);
     wv.addEventListener('did-navigate-in-page', onInPageNav);
     wv.addEventListener('dom-ready', onDomReady);
@@ -1645,6 +1664,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       if (usagePollTimer) clearInterval(usagePollTimer);
       window.removeEventListener('online', onOnlineRecover);
       onRegisterHandle(account.id, null);
+      wv.removeEventListener('ipc-message', onIpcMessage);
       wv.removeEventListener('did-start-loading', onDidStart);
       wv.removeEventListener('did-navigate-in-page', onInPageNav);
       wv.removeEventListener('dom-ready', onDomReady);
@@ -1711,10 +1731,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     window.addEventListener('mouseup', onUp);
   };
 
-  // 关键优化：对已打开的 AI 网页窗口隐藏时采用屏外真实尺寸（而非 display:none），确保在群聊标签页或单屏切换时，后台所有 Muse/ChatGPT/DeepSeek 等 webview 始终保持完整布局、React 渲染不休眠、点发送与抓回复 100% 稳定！
+  // 关键优化：对所有已打开的内嵌网页窗口（AI 与自媒体/聊天账号）隐藏时统一采用屏外真实尺寸（而非 display:none），确保后台窗口布局与坐标完整、新私信/未读红点 <180ms 零延迟触发、群聊自动抓回复 100% 稳定！
   const keepAliveHiddenStyle: React.CSSProperties =
-    !useChromeEngine && !isProtocolMode && account.category === 'ai'
-      ? { position: 'fixed', left: -12000, top: 0, width: 1000, height: 720, opacity: 0, pointerEvents: 'none', zIndex: -1 }
+    !useChromeEngine && !isProtocolMode
+      ? { position: 'fixed', left: -12000, top: 0, width: 1024, height: 720, opacity: 0, pointerEvents: 'none', zIndex: -1 }
       : { display: 'none' };
 
   const floatingStyle: React.CSSProperties | undefined = isFloating

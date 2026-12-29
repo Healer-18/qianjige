@@ -2215,7 +2215,7 @@ function registerIpcHandlers() {
             .replace(/&gt;/gi, '>')
             .replace(/&quot;/gi, '"')
             .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(parseInt(n, 10) || 32));
-          siteTitle = decodedTitle.replace(/\s+/g, ' ').trim().split(/\s[-|—·]\s/)[0].trim().slice(0, 18);
+          siteTitle = decodedTitle.replace(/\s+/g, ' ').trim().split(/\s[-|—·–_]\s|\s*[|｜—–]\s*/)[0].trim().slice(0, 16);
         }
         const linkRegex = /<link\b[^>]*rel=["'][^"']*icon[^"']*["'][^>]*>/gi;
         let m;

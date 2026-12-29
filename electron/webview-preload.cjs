@@ -1,7 +1,8 @@
 // 千机阁 <webview> 沙箱全兼容预加载脚本（零相对 require，100% 适配 Electron 33 默认 sandbox:true！）
-// 1. 深度防关联指纹注入（由主进程生成脚本直接下发，不依赖沙箱内相对路径 require）
+// 1. 深度防关联指纹注入（由主进程生成脚本直接下发）
 // 2. 全语言（英/日/韩/俄/泰/阿/欧 100+ 语种）极速零延迟自动翻译引擎（内置 0ms 词典 + 50,000 持久化缓存）
-// 3. Shift + 滚轮宽屏横向平移增强
+// 3. 严谨实时未读消息与私信零延迟推送器（MutationObserver <180ms 即时同步，后台隐藏窗口同样实时生效）
+// 4. Shift + 滚轮宽屏横向平移增强
 (() => {
   let ipcRenderer = null;
   let webFrame = null;
@@ -11,7 +12,7 @@
     webFrame = electron.webFrame;
   } catch {}
 
-  // 1) 防关联指纹注入（独立 try/catch，绝不阻塞翻译引擎）
+  // 1) 防关联指纹注入（独立 try/catch，绝不阻塞翻译与未读监听）
   if (ipcRenderer && webFrame) {
     try {
       const payload = ipcRenderer.sendSync('fingerprint:get-self');
@@ -22,7 +23,7 @@
     } catch {}
   }
 
-  // 2) 零延迟全语言流式自动翻译引擎（完全内联，无相对 require，100% 沙箱穿透生效！）
+  // 2) 零延迟全语言流式自动翻译引擎（完全内联，无相对 require）
   if (ipcRenderer) {
     try {
       (function () {
@@ -1021,7 +1022,222 @@ function installWebviewTranslator(ipcRenderer) {
     } catch {}
   }
 
-  // 3) Shift + 鼠标滚轮左右平移宽屏页面
+  // 3) 严谨实时未读消息与私信零延迟推送器
+  if (ipcRenderer) {
+    try {
+
+  // 2b) 严谨实时未读消息与私信零延迟推送器（MutationObserver + <title> 监听，收到私信 <180ms 立刻推送至宿主点亮红点，后台隐藏窗口同样实时生效！）
+  function installRealtimeUnreadWatcher(ipcRenderer) {
+    if (globalThis.__qjUnreadWatcherInstalled) return;
+    globalThis.__qjUnreadWatcherInstalled = true;
+
+    const NON_CHAT_RE = /(谁看过我|看过我|访客|浏览|播放|点赞|赞过|喜欢|收藏|粉丝|关注|评论数|转发|分享|金币|钻石|会员|续费|积分|优惠券|领券|商品|购物车|订单|热搜|排名|等级|在线人数|views|likes|followers|following|subscribers|visitors|coins|cart|orders|功能上新)/i;
+    const MSG_LABEL_RE = /(消息|私信|通知|聊天|收件箱|Inbox|Messages|Chat|DirectMessage|Activity)/i;
+    const LOGIN_URL_RE = /\/login|\/sign[_-]?in|\/auth\/|accounts\.google\.com|auth\.meta\.com/i;
+
+    let lastSig = '';
+    let timer = null;
+
+    const parseBadgeNum = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s) return 0;
+      const m = s.match(/^(\d{1,3})\+?$/);
+      if (!m) return 0;
+      const n = parseInt(m[1], 10);
+      return !Number.isNaN(n) && n > 0 && n <= 999 ? n : 0;
+    };
+
+    const isReddishBadge = (el) => {
+      try {
+        const bg = getComputedStyle(el).backgroundColor || '';
+        const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+        if (!m) return false;
+        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+        return r >= 185 && g <= 115 && b <= 125;
+      } catch {
+        return false;
+      }
+    };
+
+    const scanUnreadNow = () => {
+      try {
+        const href = String(location.href || '').toLowerCase();
+        if (!href || href === 'about:blank' || LOGIN_URL_RE.test(href)) return;
+        const host = (location.hostname || '').toLowerCase();
+        const vw = window.innerWidth || 1200;
+        const vh = window.innerHeight || 800;
+
+        let unreadCount = 0;
+        let unreadPreview = '';
+
+        // 1. 网页标题前缀未读数，如 "(2) 抖音"、"收件箱 (3) - Gmail"、"【3条新消息】"
+        const title = String(document.title || '');
+        const titleM =
+          title.match(/^[\(（\[]\s*(\d{1,3})\+?\s*[\)）\]]/) ||
+          title.match(/(?:收件箱|Inbox)\s*[\(（]\s*(\d{1,3})\+?\s*[\)）]/i) ||
+          title.match(/(\d{1,3})\s*条(?:新|未读)消息/);
+        if (titleM) {
+          const tn = parseInt(titleM[1] || '0', 10);
+          if (tn > unreadCount && tn <= 999) unreadCount = tn;
+        }
+
+        // 2. X / Twitter 私信与通知 aria-label
+        if (host.includes('x.com') || host.includes('twitter.com')) {
+          const els = document.querySelectorAll('[data-testid="AppTabBar_DirectMessage_Link"], [data-testid="AppTabBar_Notifications_Link"]');
+          for (let i = 0; i < els.length; i++) {
+            const al = els[i].getAttribute('aria-label') || '';
+            const m = al.match(/(\d{1,3})\s*(?:unread|条未读)/i);
+            if (m) unreadCount += parseInt(m[1], 10);
+          }
+        }
+
+        // 3. TikTok 侧栏 Messages / Activity 真实红点
+        if (host.includes('tiktok.com')) {
+          const els = document.querySelectorAll('[data-e2e="nav-messages"], [data-e2e="nav-activity"], a[href*="/messages"]');
+          let tkSum = 0;
+          for (let i = 0; i < els.length; i++) {
+            const subs = els[i].querySelectorAll('span, sup, div');
+            for (let j = 0; j < subs.length; j++) {
+              if (subs[j].children.length > 0) continue;
+              const n = parseBadgeNum(subs[j].textContent);
+              if (n > 0) { tkSum += n; break; }
+            }
+          }
+          if (tkSum > unreadCount) unreadCount = tkSum;
+        }
+
+        // 4. 顶栏与左侧主导航「消息 / 私信 / 通知 / 聊天」图标上的真实未读数字角标（严格排除「谁看过我/访客/点赞/粉丝/金币」！）
+        const navNodes = document.querySelectorAll(
+          'header a, header button, header div, nav a, nav button, aside a, aside button, aside div, [class*="header"] div, [class*="side"] a, [class*="side"] div, [class*="nav"] div, [data-e2e*="message"], [data-e2e*="inbox"]'
+        );
+        let maxNavBadge = 0;
+        let checked = 0;
+        for (let i = 0; i < navNodes.length && checked < 520; i++) {
+          const el = navNodes[i];
+          const r = el.getBoundingClientRect();
+          if (r.width < 18 || r.height < 16 || r.width > 220 || r.height > 96) continue;
+          const inTopHeader = r.top >= 0 && r.top < 105 && r.left > vw * 0.50;
+          const inLeftNav = r.left >= 0 && r.left < 240 && r.top >= 0 && r.top < vh;
+          if (!inTopHeader && !inLeftNav) continue;
+          checked++;
+
+          const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length > 26) continue;
+          if (NON_CHAT_RE.test(txt)) continue;
+          if (!MSG_LABEL_RE.test(txt)) continue;
+
+          const subs = el.querySelectorAll('span, sup, em, i, div');
+          for (let j = 0; j < subs.length; j++) {
+            const sub = subs[j];
+            if (sub.children.length > 0) continue;
+            const n = parseBadgeNum(sub.textContent);
+            if (n > 0) {
+              const sr = sub.getBoundingClientRect();
+              if (sr.width >= 8 && sr.width <= 46 && sr.height >= 10 && sr.height <= 32) {
+                if (n > maxNavBadge) maxNavBadge = n;
+              }
+            }
+          }
+          const inlineM = txt.match(/(?:消息|私信|通知|聊天|收件箱|Messages|Inbox)\s*(\d{1,3})\+?$|^(\d{1,3})\+?\s*(?:消息|私信|通知|聊天|收件箱)/i);
+          if (inlineM) {
+            const n = parseInt(inlineM[1] || inlineM[2] || '0', 10);
+            if (n > maxNavBadge && n <= 999) maxNavBadge = n;
+          }
+        }
+        if (maxNavBadge > unreadCount) unreadCount = maxNavBadge;
+
+        // 5. 聊天列表页（如 Soul /chat、抖音私信、小红书通知等）：严谨汇总每条对话行上的小红点数字（绝不统计「谁看过我 131」等非对话角标！）
+        if (unreadCount === 0 && (host.includes('soulapp.cn') || /\/chat|\/messages|\/im\b/i.test(location.pathname))) {
+          let rowSum = 0;
+          const badgeEls = document.querySelectorAll('span, sup, div');
+          let scanned = 0;
+          for (let i = 0; i < badgeEls.length && scanned < 700; i++) {
+            const el = badgeEls[i];
+            if (el.children.length > 0) continue;
+            const n = parseBadgeNum(el.textContent);
+            if (n <= 0 || n > 99) continue;
+            scanned++;
+            const r = el.getBoundingClientRect();
+            if (r.width < 12 || r.width > 40 || r.height < 12 || r.height > 28) continue;
+            if (r.left > vw * 0.55) continue;
+            if (!isReddishBadge(el)) continue;
+            const ctxText = ((el.parentElement?.innerText || '') + ' ' + (el.parentElement?.parentElement?.innerText || '')).slice(0, 80);
+            if (NON_CHAT_RE.test(ctxText)) continue;
+            rowSum += n;
+          }
+          if (rowSum > unreadCount && rowSum <= 999) unreadCount = rowSum;
+        }
+
+        // 6. 抖音右上角实时弹出的新私信卡片（带「回复」按钮），即时抓发信人与内容摘要
+        if (host.includes('douyin.com')) {
+          const allBtns = document.querySelectorAll('button, div, span');
+          for (let i = 0; i < allBtns.length; i++) {
+            const b = allBtns[i];
+            if ((b.textContent || '').trim() !== '回复') continue;
+            const r = b.getBoundingClientRect();
+            if (!(r.top > 40 && r.top < 260 && r.left > vw * 0.65 && r.width >= 24 && r.width <= 90)) continue;
+            let card = b.parentElement;
+            for (let d = 0; d < 4 && card; d++) {
+              const cr = card.getBoundingClientRect();
+              if (cr.width >= 180 && cr.width <= 460 && cr.height >= 44 && cr.height <= 160) break;
+              card = card.parentElement;
+            }
+            if (card) {
+              const lines = (card.innerText || '')
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => l && l !== '回复' && l !== '×' && l.length <= 42);
+              if (lines.length >= 2) unreadPreview = (lines[0] + ': ' + lines[1]).slice(0, 40);
+              else if (lines.length === 1) unreadPreview = lines[0].slice(0, 40);
+              if (unreadCount === 0 && unreadPreview) unreadCount = 1;
+              break;
+            }
+          }
+        }
+
+        try { window.__qjLatestUnread = { unreadCount, unreadPreview }; } catch {}
+        const sig = unreadCount + '|' + unreadPreview;
+        if (sig !== lastSig) {
+          lastSig = sig;
+          ipcRenderer.sendToHost('qianji:unread', { unreadCount, unreadPreview });
+        }
+      } catch {}
+    };
+
+    const scheduleUnread = (ms = 160) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        scanUnreadNow();
+      }, ms);
+    };
+
+    const start = () => {
+      scanUnreadNow();
+      try {
+        const obs = new MutationObserver(() => scheduleUnread(160));
+        if (document.body) obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+        const titleEl = document.querySelector('title');
+        if (titleEl) {
+          const tobs = new MutationObserver(() => scheduleUnread(80));
+          tobs.observe(titleEl, { childList: true, subtree: true, characterData: true });
+        }
+      } catch {}
+      setInterval(scanUnreadNow, 4000);
+    };
+
+    if (document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', () => setTimeout(start, 350), { once: true });
+    } else {
+      setTimeout(start, 350);
+    }
+  }
+
+      installRealtimeUnreadWatcher(ipcRenderer);
+    } catch {}
+  }
+
+  // 4) Shift + 鼠标滚轮左右平移宽屏页面
   try {
     window.addEventListener(
       'wheel',

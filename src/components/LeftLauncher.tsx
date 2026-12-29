@@ -188,11 +188,11 @@ export const LeftLauncher: React.FC<Props> = ({
 
   return (
     <aside className="platform-rail">
-      {/* 顶部软件总览圆标（点一下切到全部账号） */}
+      {/* 顶部软件总览圆标（点一下切到全部账号；仅在有未读消息时右上角显示总未读红点，彻底去除账号数量黑标） */}
       <button
         className={`rail-item ${selectedPlatform === 'ALL' ? 'active' : ''}`}
         onClick={() => onSelectPlatform('ALL')}
-        title={`千机阁 · 全部独立账号（共 ${accounts.length} 个）`}
+        title={`千机阁 · 全部独立账号（共 ${accounts.length} 个${allUnread > 0 ? `，未读消息 ${allUnread} 条` : ''}）`}
         style={{
           borderRadius: 12,
           background: 'transparent',
@@ -200,26 +200,26 @@ export const LeftLauncher: React.FC<Props> = ({
         }}
       >
         <QianJiLogo size={30} />
-        <span className="rail-count">{accounts.length}</span>
         {allUnread > 0 && (
           <span
             title={`全部账号共有 ${allUnread} 条未读聊天消息`}
             style={{
               position: 'absolute',
+              top: -4,
               right: -5,
-              bottom: -4,
               minWidth: 16,
-              height: 15,
+              height: 16,
               padding: '0 4px',
               borderRadius: 999,
               background: '#ef4444',
               color: '#fff',
-              fontSize: 9,
+              fontSize: 9.5,
               fontWeight: 800,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              border: '1.5px solid var(--bg-panel)'
+              border: '1.5px solid var(--bg-panel)',
+              boxShadow: '0 1px 4px rgba(239,68,68,0.5)'
             }}
           >
             {allUnread > 99 ? '99+' : allUnread}
