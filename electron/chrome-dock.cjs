@@ -21,6 +21,7 @@ class ChromeDockManager {
     this.mainWindow = null;
     this.dockedMap = new Map(); // accountId -> { safeId, marker, profileDir, browserName, visible, bounds, lastSyncSig }
     this.launchingSet = new Set();
+    this.lastLaunchAt = new Map(); // accountId -> timestamp，防止短时间内重复拉起
     this.psBridge = null;
     this.bridgeReady = false;
     this.resyncTimer = null;
@@ -641,6 +642,53 @@ while ($true) {
         foreach ($p in $procs) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
       }
       [QianJiDockWin32]::HideAllKeys()
+    } elseif ($cmd.op -eq 'ensureLaunch') {
+      # 原子去重启动：严格排在 sweepOrphans 之后执行，先查是否已存在同 profileDir 进程，已存在则绝不再拉起第二个窗口！
+      $marker = [string]$cmd.marker
+      $ownerPtr = [IntPtr]::Zero
+      if ($cmd.owner -and "$($cmd.owner)" -ne '0') {
+        try { $ownerPtr = New-Object System.IntPtr([Int64]$cmd.owner) } catch {}
+      }
+      $isPre = [bool]$cmd.prewarm
+      $existingProcs = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'" | Where-Object {
+        $_.CommandLine -and $_.CommandLine.IndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+      }
+      if (($existingProcs | Measure-Object).Count -gt 0) {
+        $h = Resolve-Hwnd ([string]$cmd.key) $marker $false
+        if ($h -ne [IntPtr]::Zero) {
+          if ($isPre) {
+            [QianJiDockWin32]::PrewarmAttachHidden($h, $ownerPtr)
+          } else {
+            [QianJiDockWin32]::DockWindow($h, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [bool]$cmd.activate)
+          }
+        }
+      } else {
+        $bin = [string]$cmd.bin
+        if ($bin -and (Test-Path $bin)) {
+          $argParts = New-Object 'System.Collections.Generic.List[string]'
+          if ($cmd.args) {
+            foreach ($a in $cmd.args) {
+              $s = [string]$a
+              if ($s -match '[\s"]') {
+                $escaped = $s -replace '(\\*)"', '$1$1\"'
+                $escaped = $escaped -replace '(\\+)$', '$1$1'
+                $argParts.Add('"' + $escaped + '"')
+              } else {
+                $argParts.Add($s)
+              }
+            }
+          }
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $bin
+          $psi.Arguments = [string]::Join(' ', $argParts)
+          $psi.UseShellExecute = $false
+          $started = [System.Diagnostics.Process]::Start($psi)
+          $spid = [uint32]0
+          if ($started) { $spid = [uint32]$started.Id }
+          [QianJiDockWin32]::ClearCachedKey([string]$cmd.key)
+          [QianJiDockWin32]::StartWaitAttachByPid([string]$cmd.key, $spid, $ownerPtr, [int]$cmd.x, [int]$cmd.y, [int]$cmd.w, [int]$cmd.h, [bool]$cmd.activate, $isPre)
+        }
+      }
     } elseif ($cmd.op -eq 'waitAttach') {
       $ownerPtr = [IntPtr]::Zero
       if ($cmd.owner -and "$($cmd.owner)" -ne '0') {
@@ -802,57 +850,49 @@ while ($true) {
     const phy = this.resolvePhysicalBounds(bounds);
     const owner = this.getOwnerHwndString();
 
-    if (existing) {
-      const alive = this.isPidAlive(existing.childPid);
-      if (prewarm && alive) {
+    if (existing && !force) {
+      if (prewarm) {
         return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true, prewarmed: true };
       }
-      if (alive && !force) {
-        existing.visible = true;
-        if (bounds) existing.bounds = bounds;
-        existing.lastSyncSig = `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`;
-        this.sendBridge({
-          op: 'sync',
-          key: existing.safeId,
-          marker: existing.marker,
-          owner,
-          visible: true,
-          x: phy.x,
-          y: phy.y,
-          w: phy.w,
-          h: phy.h,
-          activate: true
-        });
-        return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
-      }
-      if (alive && force) {
-        // 进程仍存活且用户点了「重新对齐贴合」：先尝试立即贴合；同时兜底刷新坐标
-        existing.visible = true;
-        if (bounds) existing.bounds = bounds;
-        existing.lastSyncSig = '';
-        this.sendBridge({
-          op: 'sync',
-          key: existing.safeId,
-          marker: existing.marker,
-          owner,
-          visible: true,
-          x: phy.x,
-          y: phy.y,
-          w: phy.w,
-          h: phy.h,
-          activate: true
-        });
-        return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
-      }
-      // 原进程已退出/失联：自动清理旧记录并立即重新秒拉起！
-      this.dockedMap.delete(accountId);
-      this.launchingSet.delete(accountId);
+      existing.visible = true;
+      if (bounds) existing.bounds = bounds;
+      existing.lastSyncSig = `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`;
+      this.sendBridge({
+        op: 'sync',
+        key: existing.safeId,
+        marker: existing.marker,
+        owner,
+        visible: true,
+        x: phy.x,
+        y: phy.y,
+        w: phy.w,
+        h: phy.h,
+        activate: true
+      });
+      return { ok: true, browserName: existing.browserName, profileDir, docked: true, reused: true };
     }
 
-    if (this.launchingSet.has(accountId)) {
-      return { ok: true, browserName: browser.name, profileDir, docked: true, pending: true };
+    const nowTs = Date.now();
+    const prevLaunchTs = this.lastLaunchAt.get(accountId) || 0;
+    if (this.launchingSet.has(accountId) || (!force && nowTs - prevLaunchTs < 4500)) {
+      if (existing) {
+        this.sendBridge({
+          op: 'sync',
+          key: existing.safeId,
+          marker: existing.marker,
+          owner,
+          visible: !prewarm,
+          x: phy.x,
+          y: phy.y,
+          w: phy.w,
+          h: phy.h,
+          activate: !prewarm
+        });
+      }
+      return { ok: true, browserName: browser.name, profileDir, docked: true, pending: true, reused: Boolean(existing) };
     }
     this.launchingSet.add(accountId);
+    this.lastLaunchAt.set(accountId, nowTs);
 
     const parsed = this.parseProxyInput(proxyUrl);
     const fp = buildFingerprintForPartition(`persist:${accountId}`, countryCode || 'SYS', { proxyMode: parsed.mode });
@@ -895,37 +935,54 @@ while ($true) {
     }
 
     try {
-      const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
-      child.unref();
+      if (process.platform === 'win32') {
+        // Windows 下统一交由融合桥的原子 ensureLaunch 命令处理（先查同 profileDir 进程去重，再决定贴合还是启动，彻底杜绝便携版 Chrome 反复弹窗！）
+        this.dockedMap.set(accountId, {
+          safeId,
+          marker,
+          profileDir,
+          targetUrl,
+          proxyUrl,
+          browserName: browser.name,
+          childPid: 0,
+          visible: !prewarm,
+          bounds,
+          lastSyncSig: prewarm ? '0' : `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`
+        });
 
-      this.dockedMap.set(accountId, {
-        safeId,
-        marker,
-        profileDir,
-        targetUrl,
-        proxyUrl,
-        browserName: browser.name,
-        childPid: child.pid || 0,
-        visible: !prewarm,
-        bounds,
-        lastSyncSig: prewarm ? '0' : `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`
-      });
+        this.sendBridge({
+          op: 'ensureLaunch',
+          key: safeId,
+          marker,
+          bin: browser.bin,
+          args,
+          owner,
+          x: phy.x,
+          y: phy.y,
+          w: phy.w,
+          h: phy.h,
+          activate: !prewarm,
+          prewarm: Boolean(prewarm)
+        });
+      } else {
+        const child = spawn(browser.bin, args, { detached: true, stdio: 'ignore' });
+        child.unref();
 
-      this.sendBridge({
-        op: 'waitAttach',
-        key: safeId,
-        pid: child.pid || 0,
-        marker,
-        owner: this.getOwnerHwndString(),
-        x: phy.x,
-        y: phy.y,
-        w: phy.w,
-        h: phy.h,
-        activate: false,
-        prewarm: Boolean(prewarm)
-      });
+        this.dockedMap.set(accountId, {
+          safeId,
+          marker,
+          profileDir,
+          targetUrl,
+          proxyUrl,
+          browserName: browser.name,
+          childPid: child.pid || 0,
+          visible: !prewarm,
+          bounds,
+          lastSyncSig: prewarm ? '0' : `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}`
+        });
+      }
     } finally {
-      setTimeout(() => this.launchingSet.delete(accountId), 700);
+      setTimeout(() => this.launchingSet.delete(accountId), 3500);
     }
 
     return { ok: true, browserName: browser.name, profileDir, docked: true, prewarmed: Boolean(prewarm) };
@@ -936,15 +993,7 @@ while ($true) {
     if (!item) return { ok: false };
     const nextVisible = Boolean(visible);
     if (bounds) item.bounds = bounds;
-    // 如果该账号对应的 Chrome 进程意外退出了，切回来时自动秒复活，绝不卡在灰色占位卡片！
-    if (nextVisible && item.childPid && !this.isPidAlive(item.childPid)) {
-      return this.openOrFocus({
-        accountId,
-        url: item.targetUrl,
-        proxyUrl: item.proxyUrl,
-        bounds: item.bounds
-      });
-    }
+    // syncState 永远只做显隐与坐标同步，绝不按 childPid 自动重生新 Chrome 进程（便携版壳进程退出后 childPid 会立即死亡，重生会引发无限弹窗风暴！）
     const phy = this.resolvePhysicalBounds(item.bounds);
     const sig = nextVisible ? `1:${phy.x}:${phy.y}:${phy.w}:${phy.h}` : '0';
 

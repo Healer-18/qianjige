@@ -1519,6 +1519,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       },
       openSubpage: (url: string) => setSubpageUrl(url),
       triggerDockedChrome: () => {
+        if (hiddenRef.current) return;
         if (!autoTriggeredRef.current) {
           autoTriggeredRef.current = true;
           onNotify?.(`检测到 Google 登录验证，已一步到位切换「${account.name}」到正版 Chrome 无边框融合`);
@@ -1582,6 +1583,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     }, 3000);
 
     const onWillNavigate = (e: any) => {
+      if (hiddenRef.current) return;
       const nextUrl = String(e?.url || '');
       if (/accounts\.google\.com/i.test(nextUrl) && !manualOptOut && !autoTriggeredRef.current) {
         autoTriggeredRef.current = true;

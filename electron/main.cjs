@@ -329,12 +329,26 @@ function createWindow() {
   });
 }
 
+// 防弹窗风暴状态（统一限制授权弹窗单源复用、全局上限与 Google 登录通知防抖）
+const activeAuthPopups = new Map();
+const lastPopupAtByWebContents = new Map();
+const lastGoogleAuthSentAt = new Map();
+
 // 拦截所有 webview 内部的新窗口打开请求，转发给前端在当前浮窗内开子页（不丢滚动条）
 app.on('web-contents-created', (_event, contents) => {
   if (contents.getType() === 'webview') {
     // 登记存活的账号窗口，并立即应用该账号的指纹（WebRTC / 时区 / 语言 / UA）
     liveWebviews.add(contents);
-    contents.once('destroyed', () => liveWebviews.delete(contents));
+    contents.once('destroyed', () => {
+      liveWebviews.delete(contents);
+      lastPopupAtByWebContents.delete(contents.id);
+      lastGoogleAuthSentAt.delete(contents.id);
+      const oldPop = activeAuthPopups.get(contents.id);
+      activeAuthPopups.delete(contents.id);
+      if (oldPop && !oldPop.isDestroyed()) {
+        try { oldPop.close(); } catch {}
+      }
+    });
     const fpNow = getFingerprintForSession(contents.session);
     applyFpLive(contents, fpNow);
     // 给每个隔离网页补充原生简体中文右键菜单（复制、粘贴、剪切、撤销、刷新、后退等）
@@ -401,9 +415,12 @@ app.on('web-contents-created', (_event, contents) => {
       if (targetUrl && !SAFE_WEB_PROTO_RE.test(targetUrl)) {
         return { action: 'deny' };
       }
-      // 提前拦截任何平台发起的 Google 账号 OAuth 弹窗：直接一步切换该账号到正版 Chrome 无边框融合，杜绝用户在注定被拒的内嵌窗里白填一次邮箱！
+      // 提前拦截任何平台发起的 Google 账号 OAuth 弹窗：5秒防抖后通知前端切换融合窗，杜绝背景重试反复弹窗
       if (/accounts\.google\.com/i.test(targetUrl)) {
-        if (mainWindow && !mainWindow.isDestroyed()) {
+        const nowTs = Date.now();
+        const prevTs = lastGoogleAuthSentAt.get(contents.id) || 0;
+        if (nowTs - prevTs >= 5000 && mainWindow && !mainWindow.isDestroyed()) {
+          lastGoogleAuthSentAt.set(contents.id, nowTs);
           mainWindow.webContents.send('webview:google-auth-detected', {
             webContentsId: contents.id,
             url: targetUrl
@@ -421,11 +438,51 @@ app.on('web-contents-created', (_event, contents) => {
       })();
       const isBlankPopup = !targetUrl || targetUrl === 'about:blank';
       const isAuthUrl = AUTH_POPUP_RE.test(targetUrl);
-      const isExplicitPopup = Boolean(features && /width=|height=|popup/i.test(features)) || disposition === 'new-window';
-      const isAiConnectorPopup = AI_OPENER_RE.test(openerUrl) && (disposition === 'foreground-tab' || disposition === 'new-window');
+      const hasPopupFeatures = Boolean(features && /width=|height=|popup/i.test(features));
+      const isAiConnectorPopup = AI_OPENER_RE.test(openerUrl) && (isAuthUrl || hasPopupFeatures);
 
-      // 所有登录/OAuth/Stripe Link 连接器/about:blank 弹窗：允许使用同一隔离分区弹出真实窗口，完整保留 window.opener 与回调通信
-      if (isBlankPopup || isAuthUrl || isExplicitPopup || isAiConnectorPopup) {
+      // 仅对真正的登录/OAuth/带明确小弹窗尺寸参数的授权连接弹窗放行；普通外链一律走卡片内子页，绝不乱弹外部/浮动窗口！
+      if (isBlankPopup || isAuthUrl || hasPopupFeatures || isAiConnectorPopup) {
+        const nowTs = Date.now();
+        const prevPopTs = lastPopupAtByWebContents.get(contents.id) || 0;
+        if (nowTs - prevPopTs < 1500) {
+          return { action: 'deny' };
+        }
+
+        // 若当前源页面已有未关闭的授权弹窗，直接聚焦并复用该弹窗，绝不层叠弹出第二个窗口！
+        const existingPop = activeAuthPopups.get(contents.id);
+        if (existingPop && !existingPop.isDestroyed()) {
+          try {
+            if (/^https?:\/\//i.test(targetUrl) && existingPop.webContents.getURL() !== targetUrl) {
+              existingPop.loadURL(targetUrl).catch(() => {});
+            }
+            if (existingPop.isMinimized()) existingPop.restore();
+            existingPop.focus();
+          } catch {}
+          lastPopupAtByWebContents.set(contents.id, nowTs);
+          return { action: 'deny' };
+        }
+
+        // 全局同时存活授权弹窗上限 2 个，超限直接聚焦最近弹窗
+        let aliveCount = 0;
+        let lastAlive = null;
+        for (const [k, win] of activeAuthPopups.entries()) {
+          if (!win || win.isDestroyed()) {
+            activeAuthPopups.delete(k);
+          } else {
+            aliveCount++;
+            lastAlive = win;
+          }
+        }
+        if (aliveCount >= 2 && lastAlive) {
+          try {
+            if (lastAlive.isMinimized()) lastAlive.restore();
+            lastAlive.focus();
+          } catch {}
+          return { action: 'deny' };
+        }
+
+        lastPopupAtByWebContents.set(contents.id, nowTs);
         return {
           action: 'allow',
           overrideBrowserWindowOptions: {
@@ -455,11 +512,17 @@ app.on('web-contents-created', (_event, contents) => {
       return { action: 'deny' };
     });
 
-    // 确保由登录弹窗新打开的窗口同样使用纯净 Chrome UA（绝不被 Google 风控拦截）
+    // 确保由登录弹窗新打开的窗口同样使用纯净 Chrome UA（绝不被 Google 风控拦截），并登记以防重复堆叠弹窗
     contents.on('did-create-window', (childWin) => {
       try {
         childWin.webContents.setUserAgent(CLEAN_CHROME_UA);
       } catch {}
+      activeAuthPopups.set(contents.id, childWin);
+      childWin.on('closed', () => {
+        if (activeAuthPopups.get(contents.id) === childWin) {
+          activeAuthPopups.delete(contents.id);
+        }
+      });
     });
 
     const ses = contents.session;
