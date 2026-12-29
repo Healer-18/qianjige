@@ -490,14 +490,34 @@ export default function App() {
       setActiveGroupId(defaultGroups[0]?.id || null);
       setFocusedAccountId(nextState.openAccountIds[0] || nextState.accounts[0]?.id || null);
 
-      for (const acc of nextState.accounts) {
-        const defaultProxy = isDomesticAccount(acc.platform, acc.url) ? 'direct://' : 'system://';
-        window.aihub.applyProxy({
-          partition: acc.partition,
-          proxyUrl: acc.proxyUrl || defaultProxy,
-          userAgent: acc.userAgent,
-          countryCode: acc.countryCode
-        });
+      const healedIds: string[] = [];
+      await Promise.all(
+        nextState.accounts.map(async (acc) => {
+          const defaultProxy = isDomesticAccount(acc.platform, acc.url) ? 'direct://' : 'system://';
+          const res: any = await window.aihub?.applyProxy({
+            partition: acc.partition,
+            proxyUrl: acc.proxyUrl || defaultProxy,
+            userAgent: acc.userAgent,
+            countryCode: acc.countryCode
+          });
+          if (res?.healedFrom) healedIds.push(acc.id);
+        })
+      );
+      if (mounted && healedIds.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          proxies: prev.proxies.filter((p) => !/^socks5?:\/\/(127\.0\.0\.1|localhost):7891/i.test(p.proxyUrl)),
+          accounts: prev.accounts.map((a) =>
+            healedIds.includes(a.id)
+              ? {
+                  ...a,
+                  proxyUrl: 'system://',
+                  region: a.region === '请求超时' ? '跟随系统代理' : a.region,
+                  status: prev.openAccountIds.includes(a.id) ? 'online' : 'idle'
+                }
+              : a
+          )
+        }));
       }
 
       const scanned = await window.aihub.scanSkills({ extraDirs: mergedExtraDirs });

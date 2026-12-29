@@ -125,6 +125,58 @@ function checkTcpPort(host, port, timeoutMs = 350) {
   });
 }
 
+// 真实校验本机 SOCKS5 协议握手（发送标准 3 字节 0x05 0x01 0x00，必须收到 0x05 应答），彻底杜绝 iKuuuVPN/Clash 将 HTTP 端口误当 SOCKS5 导致长期超时掉线！
+function checkSocks5Handshake(host, port, timeoutMs = 450) {
+  return new Promise((resolve) => {
+    const socket = new tcpNet.Socket();
+    let done = false;
+    const finish = (ok) => {
+      if (!done) {
+        done = true;
+        try { socket.destroy(); } catch {}
+        resolve(ok);
+      }
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => {
+      try {
+        socket.write(Buffer.from([0x05, 0x01, 0x00]));
+      } catch {
+        finish(false);
+      }
+    });
+    socket.once('data', (buf) => {
+      finish(Boolean(buf && buf.length >= 2 && buf[0] === 0x05 && buf[1] !== 0xff));
+    });
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    socket.once('close', () => finish(false));
+    socket.connect(Number(port), host);
+  });
+}
+
+const localPortHealthCache = new Map(); // "proto:host:port" -> { ok, expiresAt }
+async function isLocalProxyHealthy(scheme, host, port) {
+  const key = `${scheme}:${host}:${port}`;
+  const cached = localPortHealthCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.ok;
+  const ok =
+    scheme === 'socks5' || scheme === 'socks'
+      ? await checkSocks5Handshake(host, port, 450)
+      : await checkTcpPort(host, port, 400);
+  localPortHealthCache.set(key, { ok, expiresAt: Date.now() + 8000 });
+  return ok;
+}
+
+// 识别是否为本机共享 VPN 客户端常规端口（如 Clash / iKuuuVPN / v2rayN 的 7890/7891/7897/10808 等），
+// 这类本地共享路由器允许用户随时切换线路，绝不可因切换节点而触发 127.0.0.1:9 断网熔断！
+function isLocalSharedVpnProxy(proxyRules) {
+  const m = String(proxyRules || '').match(/^(?:https?|socks5?):\/\/(127\.0\.0\.1|localhost):(\d+)/i);
+  if (!m) return false;
+  const port = Number(m[2]);
+  return [7890, 7891, 7892, 7897, 1080, 10808, 10809, 1081, 20170, 20171, 20172, 17890].includes(port);
+}
+
 // 启用简体中文优先、高分屏锐利字体渲染、关闭会拖慢 HTTP 代理的 QUIC/UDP 探测，并禁止后台网页休眠断连（保障 Muse/AI 长连接稳定在线）
 app.commandLine.appendSwitch('lang', 'zh-CN');
 app.commandLine.appendSwitch('high-dpi-support', '1');
@@ -562,9 +614,9 @@ function refreshLiveWebviews(ses) {
   }
 }
 
-// ----- 出口 IP 监控：代理漂移 / 国家不符 / 掉线 告警；国家变化时熔断，绝不让真实 IP 暴露 -----
-const IP_MONITOR_INTERVAL_MS = 3 * 60 * 1000;
-const monitoredPartitions = new Map(); // partition -> { baseline:{ip,loc}, fails, blocked }
+// ----- 出口 IP 监控：按代理去重低负载巡检 + 仅对独立静态/远端专属代理启用二次确认熔断（绝不误杀本机 Clash/VPN 共享端口！） -----
+const IP_MONITOR_INTERVAL_MS = 5 * 60 * 1000;
+const monitoredPartitions = new Map(); // partition -> { sig, proxyRules, isLocalShared, baseline:{ip,loc}, fails, countryDriftCount, blocked }
 let ipMonitorTimer = null;
 
 function emitIpAlert(payload) {
@@ -575,26 +627,40 @@ function emitIpAlert(payload) {
 
 async function probeExit(partition) {
   const ses = session.fromPartition(partition);
-  const res = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 6000);
-  const ip = (res.body.match(/^ip=(.+)$/m) || [])[1]?.trim();
-  const loc = (res.body.match(/^loc=(.+)$/m) || [])[1]?.trim();
-  if (!ip) throw new Error('no ip');
-  return { ip, loc };
+  // 1. 首选 Cloudflare trace（8.5 秒超时，避开代理瞬时抖动）
+  try {
+    const res = await fetchViaSession(ses, 'https://www.cloudflare.com/cdn-cgi/trace', 8500);
+    const ip = (res.body.match(/^ip=(.+)$/m) || [])[1]?.trim();
+    const loc = (res.body.match(/^loc=(.+)$/m) || [])[1]?.trim();
+    if (ip) return { ip, loc: loc || '' };
+  } catch {}
+  // 2. 备用 ipwho.is（防止单一探针节点抽风导致误报掉线）
+  const res2 = await fetchViaSession(ses, 'https://ipwho.is/', 7500);
+  const j = JSON.parse(res2.body || '{}');
+  if (j && j.success !== false && j.ip) {
+    return { ip: String(j.ip).trim(), loc: String(j.country_code || '').trim() };
+  }
+  throw new Error('no ip');
 }
 
-async function checkPartitionExit(partition) {
-  const st = monitoredPartitions.get(partition);
+async function applyExitResultToPartition(partition, st, cur, err) {
   if (!st || st.blocked) return;
   const declared = loadFpRegistry().get(partition)?.countryCode;
-  try {
-    const cur = await probeExit(partition);
-    st.fails = 0;
-    if (!st.baseline) {
-      st.baseline = cur;
-      if (declared && declared !== 'SYS' && declared !== 'CN' && cur.loc && cur.loc !== declared && !(declared === 'UK' && cur.loc === 'GB')) {
-        emitIpAlert({ partition, kind: 'country-mismatch', declared, actual: cur.loc, ip: cur.ip });
-      }
-      // 自动做一次 XBuding 纯净度体检，高风险或高共享出口立即预警
+  if (err || !cur) {
+    st.fails = (st.fails || 0) + 1;
+    // 连续 4 次（20 分钟持续失联）才告警，杜绝代理瞬时切线误弹断网红警
+    if (st.fails === 4) emitIpAlert({ partition, kind: 'unreachable' });
+    return;
+  }
+  st.fails = 0;
+  if (!st.baseline) {
+    st.baseline = cur;
+    st.countryDriftCount = 0;
+    if (declared && declared !== 'SYS' && declared !== 'CN' && declared !== 'AUTO' && cur.loc && cur.loc !== declared && !(declared === 'UK' && cur.loc === 'GB')) {
+      emitIpAlert({ partition, kind: 'country-mismatch', declared, actual: cur.loc, ip: cur.ip });
+    }
+    // 自动做一次 XBuding 纯净度体检（仅对独立专属静态代理执行，避免给本地共享 VPN 制造无效请求）
+    if (!st.isLocalShared) {
       checkIpPurity({ ip: cur.ip, ses: session.defaultSession, fetchViaSession })
         .then((rep) => {
           if (rep && (rep.riskScore >= 60 || rep.flags?.isDatacenter || rep.businessFit?.tiktok?.status === 'bad')) {
@@ -608,31 +674,73 @@ async function checkPartitionExit(partition) {
           }
         })
         .catch(() => {});
+    }
+    return;
+  }
+  if (cur.loc && st.baseline.loc && cur.loc !== st.baseline.loc) {
+    // 本机共享 VPN 端口（如 7890/7897/10808）切换节点属于正常行为：平滑更新基线，绝不断网熔断！
+    if (st.isLocalShared) {
+      st.baseline = cur;
+      st.countryDriftCount = 0;
       return;
     }
-    if (cur.loc !== st.baseline.loc) {
-      // 出口国家变了：立刻熔断该窗口的网络，防止用错误的 IP 登录账号
-      st.blocked = true;
-      appliedProxySigMap.delete(partition);
-      try {
-        await session.fromPartition(partition).setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9' });
-      } catch {}
-      emitIpAlert({ partition, kind: 'country-changed', blocked: true, from: st.baseline, to: cur });
-    } else if (cur.ip !== st.baseline.ip) {
-      emitIpAlert({ partition, kind: 'ip-changed', from: st.baseline, to: cur });
+    // 独立静态/家宽代理：必须连续 2 次确认出口国家改变才触发断网熔断，杜绝单次 Anycast 抖动误杀！
+    st.countryDriftCount = (st.countryDriftCount || 0) + 1;
+    if (st.countryDriftCount < 2) {
+      setTimeout(() => checkPartitionExit(partition), 8000);
+      return;
+    }
+    st.blocked = true;
+    appliedProxySigMap.delete(partition);
+    try {
+      await session.fromPartition(partition).setProxy({ mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:9' });
+    } catch {}
+    emitIpAlert({ partition, kind: 'country-changed', blocked: true, from: st.baseline, to: cur });
+  } else {
+    st.countryDriftCount = 0;
+    if (cur.ip !== st.baseline.ip) {
+      if (!st.isLocalShared) {
+        emitIpAlert({ partition, kind: 'ip-changed', from: st.baseline, to: cur });
+      }
       st.baseline = cur;
     }
-  } catch {
-    st.fails = (st.fails || 0) + 1;
-    if (st.fails === 3) emitIpAlert({ partition, kind: 'unreachable' });
+  }
+}
+
+async function checkPartitionExit(partition) {
+  const st = monitoredPartitions.get(partition);
+  if (!st || st.blocked) return;
+  try {
+    const cur = await probeExit(partition);
+    await applyExitResultToPartition(partition, st, cur, null);
+  } catch (err) {
+    await applyExitResultToPartition(partition, st, null, err);
   }
 }
 
 function startIpMonitor() {
   if (ipMonitorTimer) return;
   ipMonitorTimer = setInterval(async () => {
-    for (const partition of [...monitoredPartitions.keys()]) {
-      await checkPartitionExit(partition);
+    // 按相同代理规则分组去重：10 个共享 http://127.0.0.1:7890 的账号每轮只发 1 次探针，降低 90% 后台并发负载！
+    const byProxy = new Map();
+    for (const [partition, st] of monitoredPartitions.entries()) {
+      if (st.blocked) continue;
+      const key = st.proxyRules || partition;
+      if (!byProxy.has(key)) byProxy.set(key, []);
+      byProxy.get(key).push({ partition, st });
+    }
+    for (const group of byProxy.values()) {
+      const lead = group[0];
+      try {
+        const cur = await probeExit(lead.partition);
+        for (const item of group) {
+          await applyExitResultToPartition(item.partition, item.st, cur, null);
+        }
+      } catch (err) {
+        for (const item of group) {
+          await applyExitResultToPartition(item.partition, item.st, null, err);
+        }
+      }
     }
   }, IP_MONITOR_INTERVAL_MS);
   if (ipMonitorTimer.unref) ipMonitorTimer.unref();
@@ -640,7 +748,26 @@ function startIpMonitor() {
 
 async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode, force = false) {
   const ses = session.fromPartition(partition);
-  const parsed = parseProxyInput(proxyUrl);
+  let parsed = parseProxyInput(proxyUrl);
+
+  // 自动自愈：若账号绑了本机回环代理（如失效的 socks5://127.0.0.1:7891 或已关停的本机端口），
+  // 实测握手不通时自动无缝降级走系统代理（mode: 'system'），彻底根治 5 个号长期超时掉线！
+  if (parsed.mode === 'fixed_servers' && parsed.proxyRules) {
+    const lm = parsed.proxyRules.match(/^(https?|socks5?):\/\/(127\.0\.0\.1|localhost):(\d+)/i);
+    if (lm) {
+      const scheme = lm[1].toLowerCase();
+      const host = lm[2];
+      const port = Number(lm[3]);
+      // 跳过内置 sing-box/Mihomo 尚未启动完成的 45001-49999 端口自愈，仅对常规本机客户端端口做秒级协议校验
+      if (port < 45000 || port > 49999) {
+        const healthy = await isLocalProxyHealthy(scheme, host, port);
+        if (!healthy) {
+          parsed = { mode: 'system', healedFrom: parsed.proxyRules };
+        }
+      }
+    }
+  }
+
   // 没传国家时沿用上一次已知的国家，避免被意外重置
   const prev = loadFpRegistry().get(partition);
   const cc = countryCode || prev?.countryCode || 'SYS';
@@ -682,18 +809,29 @@ async function applyProxyToPartition(partition, proxyUrl, userAgent, countryCode
   }
   refreshLiveWebviews(ses);
 
-  // 只监控固定代理(专属 IP)的账号；重新应用代理 = 解除熔断并重置基线
+  // 只监控固定代理账号；对本机共享 VPN 端口标记 isLocalShared=true（不误熔断、不刷告警），且同代理启动去重错峰巡检
   if (parsed.mode === 'fixed_servers') {
+    const isLocalShared = isLocalSharedVpnProxy(parsed.proxyRules);
     const old = monitoredPartitions.get(partition);
-    if (force || !old || old.blocked || (old.sig !== nextSig)) {
-      monitoredPartitions.set(partition, { sig: nextSig, baseline: null, fails: 0, blocked: false });
-      setTimeout(() => checkPartitionExit(partition), 4000);
+    if (force || !old || old.blocked || old.sig !== nextSig) {
+      monitoredPartitions.set(partition, {
+        sig: nextSig,
+        proxyRules: parsed.proxyRules,
+        isLocalShared,
+        baseline: null,
+        fails: 0,
+        countryDriftCount: 0,
+        blocked: false
+      });
+      if (!isLocalShared) {
+        setTimeout(() => checkPartitionExit(partition), 4500);
+      }
     }
     startIpMonitor();
   } else {
     monitoredPartitions.delete(partition);
   }
-  return { ok: true, mode: parsed.mode, proxyRules: parsed.proxyRules || parsed.mode, fingerprint: fp };
+  return { ok: true, mode: parsed.mode, proxyRules: parsed.proxyRules || parsed.mode, healedFrom: parsed.healedFrom, fingerprint: fp };
 }
 
 function fetchViaSession(ses, url, timeoutMs = 8000) {
@@ -936,7 +1074,7 @@ function registerIpcHandlers() {
     return { ok: true, data: JSON.parse(raw), filePath: filePaths[0] };
   });
 
-  // 真实探测本机已开启监听的常见代理端口（绝不把没开的死端口加入代理池）
+  // 真实探测本机已开启监听且协议真实可用的常见代理端口（对 SOCKS5 实测 3 字节握手，绝不把非 SOCKS5 的 7891 等端口误加进代理池！）
   ipcMain.handle('proxy:detectLocalPorts', async () => {
     const candidates = [
       { port: 7890, protocol: 'http', label: '本机已开代理 7890 (Clash/混合)' },
@@ -948,7 +1086,7 @@ function registerIpcHandlers() {
       { port: 20171, protocol: 'http', label: '本机已开代理 20171 (v2rayA)' }
     ];
     const results = await Promise.all(
-      candidates.map(async (c) => ({ ...c, alive: await checkTcpPort('127.0.0.1', c.port, 350) }))
+      candidates.map(async (c) => ({ ...c, alive: await isLocalProxyHealthy(c.protocol, '127.0.0.1', c.port) }))
     );
     return {
       ok: true,
@@ -967,7 +1105,8 @@ function registerIpcHandlers() {
     try {
       const u = new URL(/^[a-zA-Z0-9]+:\/\//.test(clean) ? clean : `http://${clean}`);
       if (u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
-        const alive = await checkTcpPort('127.0.0.1', Number(u.port) || 80, 350);
+        const scheme = u.protocol.replace(':', '').toLowerCase();
+        const alive = await isLocalProxyHealthy(scheme, '127.0.0.1', Number(u.port) || 80);
         return { alive };
       }
     } catch {}
@@ -2436,8 +2575,8 @@ $s.Save();
       }
       if (cur.length > 0) chunks.push(cur);
 
-      // 双域名 4 路并发极速翻译（兼顾极速首屏与防限流，绝不写任何乱码/报错）
-      const CONCURRENCY = 4;
+      // 双域名 3 路温和并发：兼顾极速首屏与保护单通道 VPN 隧道不拥塞
+      const CONCURRENCY = 3;
       let cursor = 0;
       const workers = Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
         while (cursor < chunks.length) {

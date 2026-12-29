@@ -1305,6 +1305,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
   const translatingMapRef = useRef<WeakMap<object, boolean>>(new WeakMap());
   const autoChineseRef = useRef(autoChinese);
   autoChineseRef.current = autoChinese;
+  const hiddenRef = useRef(Boolean(hidden));
+  hiddenRef.current = Boolean(hidden);
 
   // 零延迟全语言原生翻译控制器：直接通知 webview 预加载层秒级执行/还原（0ms 中转、支持英/日/韩/俄/泰/阿/欧 100+ 语种！）
   const translateWebview = useCallback(async (wv: any, _onlyIfDirty = false, showSpinner = false) => {
@@ -1351,6 +1353,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     if (!wv) return;
     let autoTimer: any = null;
     let usagePollTimer: any = null;
+    let netRetryTimer: any = null;
+    let netRetryCount = 0;
+    let pollTick = 0;
     let lastQuotaSig = '';
 
     const resolveAvatarData = async (info: QuotaDetectedInfo): Promise<QuotaDetectedInfo> => {
@@ -1504,6 +1509,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
     const onDomReady = () => {
       setDomReady(true);
+      netRetryCount = 0;
+      clearTimeout(netRetryTimer);
       try {
         wv.setZoomFactor(zoom);
         wv.send?.('qianji:auto-translate', { enabled: autoChineseRef.current, force: false });
@@ -1515,6 +1522,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
     };
     const onDidStop = () => {
       setIsLoading(false);
+      netRetryCount = 0;
+      clearTimeout(netRetryTimer);
       try {
         const current = wv.getURL?.();
         if (current) setUrlInput(current);
@@ -1527,8 +1536,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }, 1300);
     };
 
-    // 轻量巡检：自动捕获真实头像/未读消息/额度（页面翻译已全面下沉至 preload 零延迟事件驱动，不再 1.8s 轮询耗 CPU）
+    // 轻量巡检：可见窗口每 3 秒更新头像/未读/额度，隐藏后台窗口降频至每 18 秒一次，大幅降低 17 窗口同开时的 CPU 与代理压力
     usagePollTimer = setInterval(() => {
+      pollTick += 1;
+      if (hiddenRef.current && pollTick % 6 !== 0) return;
       try {
         const curUrl = (wv.getURL?.() || '').toLowerCase();
         if (!curUrl || curUrl === 'about:blank') return;
@@ -1540,7 +1551,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           })
           .catch(() => {});
       } catch {}
-    }, 2400);
+    }, 3000);
 
     const onWillNavigate = (e: any) => {
       const nextUrl = String(e?.url || '');
@@ -1551,11 +1562,41 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
 
+    const TRANSIENT_NET_ERR_RE =
+      /ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_TIMED_OUT|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_SOCKET_NOT_CONNECTED|ERR_CONNECTION_ABORTED/i;
+
     const onDidFail = (e: any) => {
       if (e.errorCode === -3) return;
+      // 忽略子框架失败，仅处理主文档断网
+      if (e.isMainFrame === false) return;
       setIsLoading(false);
-      setLoadError(e.errorDescription || '页面连接超时或需要代理');
+      const desc = String(e.errorDescription || '页面连接超时或需要代理');
+      // 遇到 VPN 切线/瞬时断网时，静默指数退避自动重连（2.5s → 6s → 12s），不再停死在错误页！
+      if (TRANSIENT_NET_ERR_RE.test(desc) && netRetryCount < 3) {
+        netRetryCount += 1;
+        const waitMs = netRetryCount === 1 ? 2500 : netRetryCount === 2 ? 6000 : 12000;
+        setLoadError(`网络瞬时波动，正在自动重连（第 ${netRetryCount}/3 次）...`);
+        clearTimeout(netRetryTimer);
+        netRetryTimer = setTimeout(() => {
+          try {
+            wv.reload();
+          } catch {}
+        }, waitMs);
+        return;
+      }
+      setLoadError(desc);
     };
+
+    const onOnlineRecover = () => {
+      if (netRetryCount > 0) {
+        netRetryCount = 0;
+        clearTimeout(netRetryTimer);
+        setTimeout(() => {
+          try { wv.reload(); } catch {}
+        }, 900);
+      }
+    };
+    window.addEventListener('online', onOnlineRecover);
 
     const onInPageNav = () => {
       if (autoChineseRef.current) {
@@ -1575,7 +1616,9 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
 
     return () => {
       clearTimeout(autoTimer);
+      clearTimeout(netRetryTimer);
       if (usagePollTimer) clearInterval(usagePollTimer);
+      window.removeEventListener('online', onOnlineRecover);
       onRegisterHandle(account.id, null);
       wv.removeEventListener('did-start-loading', onDidStart);
       wv.removeEventListener('did-navigate-in-page', onInPageNav);
