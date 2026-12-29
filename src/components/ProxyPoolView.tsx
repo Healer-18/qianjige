@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   ExternalLink,
@@ -40,6 +42,33 @@ interface Props {
   onApplyRadarMappings?: (mappings: RadarMapping[], targetPlatforms: string[]) => Promise<void> | void;
   onDetachWindow?: () => void;
   onNotify: (msg: string) => void;
+}
+
+function inferCountryFromLabel(label: string, region?: string, fallback?: string): string {
+  const nameText = `${label || ''} ${region || ''}`;
+  if (/剩余流量|距离下次重置|过期时间|套餐到期|官方网址|官网|最新域名|公告|续费|重置流量/i.test(nameText)) {
+    return 'INFO';
+  }
+  if (/日本|东京|大阪|埼玉|\bJP\b|Japan|Tokyo|Osaka/i.test(nameText)) return 'JP';
+  if (/台湾|台北|\bTW\b|Taiwan|Taipei/i.test(nameText)) return 'TW';
+  if (/香港|\bHK\b|Hong\s?Kong/i.test(nameText)) return 'HK';
+  if (/美国|洛杉矶|硅谷|西雅图|圣何塞|纽约|\bUS\b|\bUSA\b|America/i.test(nameText)) return 'US';
+  if (/新加坡|狮城|\bSG\b|Singapore/i.test(nameText)) return 'SG';
+  if (/英国|伦敦|\bUK\b|\bGB\b|Britain|London/i.test(nameText)) return 'GB';
+  if (/韩国|首尔|\bKR\b|Korea|Seoul/i.test(nameText)) return 'KR';
+  if (/德国|法兰克福|\bDE\b|Germany|Frankfurt/i.test(nameText)) return 'DE';
+  if (/法国|巴黎|\bFR\b|France|Paris/i.test(nameText)) return 'FR';
+  if (/荷兰|阿姆斯特丹|\bNL\b|Netherlands/i.test(nameText)) return 'NL';
+  if (/加拿大|多伦多|温哥华|\bCA\b|Canada/i.test(nameText)) return 'CA';
+  if (/澳洲|澳大利亚|悉尼|\bAU\b|Australia/i.test(nameText)) return 'AU';
+  if (/墨西哥|\bMX\b|Mexico/i.test(nameText)) return 'MX';
+  if (/哥伦比亚|\bCO\b|Colombia/i.test(nameText)) return 'CO';
+  if (/阿根廷|\bAR\b|Argentina/i.test(nameText)) return 'AR';
+  if (/俄罗斯|\bRU\b|Russia/i.test(nameText)) return 'RU';
+  if (/土耳其|\bTR\b|Turkey/i.test(nameText)) return 'TR';
+  if (/印度|\bIN\b|India/i.test(nameText)) return 'IN';
+  if (/乌克兰|\bUA\b|Ukraine/i.test(nameText)) return 'UA';
+  return fallback || 'AUTO';
 }
 
 function parseProxyLines(rawLines: string[], source: ProxyNode['source']): ProxyNode[] {
@@ -145,6 +174,8 @@ export const ProxyPoolView: React.FC<Props> = ({
   const [regionFilter, setRegionFilter] = useState('ALL');
   const [platformGroupFilter, setPlatformGroupFilter] = useState('ALL');
   const [showManualTools, setShowManualTools] = useState(false);
+  const [showBatchMenu, setShowBatchMenu] = useState(false);
+  const [showFreeRadarTools, setShowFreeRadarTools] = useState(false);
   const [sbStatus, setSbStatus] = useState<SingBoxStatus | null>(null);
   const [sbLoading, setSbLoading] = useState(false);
   const [purityMap, setPurityMap] = useState<Record<string, IpPurityReport>>({});
@@ -234,18 +265,42 @@ export const ProxyPoolView: React.FC<Props> = ({
   };
 
   const usableProxies = useMemo(
-    () => proxies.filter((p) => ['http', 'https', 'socks5', 'direct'].includes(p.protocol)),
+    () =>
+      proxies
+        .filter((p) => ['http', 'https', 'socks5', 'direct'].includes(p.protocol))
+        .map((p) => ({
+          ...p,
+          resolvedCountry: inferCountryFromLabel(p.label, p.region, p.countryCode)
+        })),
+    [proxies]
+  );
+
+  // 自动修正历史已导入节点里误标成 DE 的国家标签，无需用户重新导入即可按真实国家展示
+  const normalizedProxies = useMemo(
+    () =>
+      proxies.map((p) => ({
+        ...p,
+        resolvedCountry: inferCountryFromLabel(p.label, p.region, p.countryCode)
+      })),
     [proxies]
   );
 
   const regions = useMemo(() => {
+    const priority = ['US', 'JP', 'HK', 'SG', 'GB', 'TW', 'KR', 'DE', 'CA', 'AU', 'FR', 'NL', 'SYS', 'CN'];
     const map = new Map<string, number>();
-    proxies.forEach((p) => {
-      const code = p.countryCode || 'AUTO';
+    normalizedProxies.forEach((p) => {
+      const code = p.resolvedCountry || 'AUTO';
       map.set(code, (map.get(code) || 0) + 1);
     });
-    return Array.from(map.entries());
-  }, [proxies]);
+    return Array.from(map.entries()).sort((a, b) => {
+      const ia = priority.indexOf(a[0]);
+      const ib = priority.indexOf(b[0]);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return b[1] - a[1];
+    });
+  }, [normalizedProxies]);
 
   const platforms = useMemo(() => {
     const set = new Set<string>(['ALL']);
@@ -259,8 +314,11 @@ export const ProxyPoolView: React.FC<Props> = ({
   );
 
   const filteredProxies = useMemo(
-    () => (regionFilter === 'ALL' ? proxies : proxies.filter((p) => (p.countryCode || 'AUTO') === regionFilter)),
-    [proxies, regionFilter]
+    () =>
+      regionFilter === 'ALL'
+        ? normalizedProxies
+        : normalizedProxies.filter((p) => (p.resolvedCountry || 'AUTO') === regionFilter),
+    [normalizedProxies, regionFilter]
   );
 
   // 一键智能联动：粘贴机场订阅链接 -> 自动拉取节点 + 自动启动 sing-box 拆本地端口(45001+) 并入池；
@@ -330,10 +388,19 @@ export const ProxyPoolView: React.FC<Props> = ({
   };
 
   const handleBulkImport = () => {
-    const nodes = parseProxyLines(bulkInput.split(/\r?\n/), 'manual');
+    const normalizedLines = bulkInput
+      .split(/\r?\n/)
+      .map((l) => {
+        const s = l.trim();
+        const m4 = s.match(/^([\w.-]+):(\d+):([^:@\s]+):([^@\s]+)$/);
+        return m4 ? `socks5://${encodeURIComponent(m4[3])}:${encodeURIComponent(m4[4])}@${m4[1]}:${m4[2]}` : s;
+      })
+      .filter(Boolean);
+    const nodes = parseProxyLines(normalizedLines, 'manual');
     if (nodes.length === 0) return;
     onAddProxies(nodes);
     setBulkInput('');
+    onNotify(`已批量导入 ${nodes.length} 条代理节点到代理池`);
   };
 
   const handleGeneratePortRange = () => {
@@ -360,151 +427,92 @@ export const ProxyPoolView: React.FC<Props> = ({
 
   return (
     <div className="page-scroll">
+      {/* 极简顶栏：聚焦核心动作（智能分流 / 测IP / 测纯净度 / 批量分配） */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
         <div>
           <h2 style={{ fontSize: 17, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 7 }}>
             <Globe size={18} color="var(--accent)" />
-            千机阁 · 全局代理池与独立出口管理
+            代理池与独立出口
           </h2>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-            共 {proxies.length} 个节点 · 已绑代理 {boundCount}/{accounts.length} 个账号 · 支持订阅拉取与多端口独立隔离
+            共 {proxies.length} 个节点 · 已绑独立代理 {boundCount}/{accounts.length} 个账号 · 日常用机场多国端口，核心号绑自有静态家宽
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
           {onSmartRepairAll && (
             <button
               className="btn btn-sm"
               style={{ borderColor: 'var(--success)', color: 'var(--success)', background: 'var(--success-soft)' }}
               onClick={onSmartRepairAll}
-              title="一键把所有国内平台设为本地网络直连，海外平台切为跟随系统代理"
+              title="一键把国内平台设为直连、海外平台设为代理"
             >
-              <Wand2 size={13} /> 一键智能分流（国内直连/海外代理）
+              <Wand2 size={13} /> 一键智能分流
             </button>
           )}
-          <button className="btn btn-primary btn-sm" onClick={() => onBatchAssign('random')}>
-            <Shuffle size={13} /> 随机分配海外号
-          </button>
-          <button className="btn btn-sm" onClick={() => onBatchAssign('sequential')}>
-            <ListOrdered size={13} /> 顺序分配
-          </button>
-          <button className="btn btn-sm" onClick={() => onBatchAssign('missing')}>
-            <Wand2 size={13} /> 补全未分配 ({accounts.length - boundCount})
-          </button>
           <button className="btn btn-sm" onClick={onTestAllAccounts} disabled={testingAll}>
-            <Wifi size={13} /> {testingAll ? '全员测速中...' : '一键测 IP'}
+            <Wifi size={13} /> {testingAll ? '测速中...' : '一键测 IP'}
           </button>
           <button
             className="btn btn-sm"
             style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
             onClick={handleCheckAllPurity}
             disabled={checkingPurityAll}
-            title="调用 ip.xbuding.com 批量检测所有账号当前出口 IP 的纯净度与风控等级"
+            title="调用 ip.xbuding.com 批量检测所有账号出口 IP 纯净度"
           >
-            <ShieldCheck size={13} /> {checkingPurityAll ? '纯净度体检中...' : '一键测纯净度'}
+            <ShieldCheck size={13} /> {checkingPurityAll ? '体检中...' : '一键测纯净度'}
+          </button>
+          <button className="btn btn-sm" onClick={() => setShowBatchMenu((v) => !v)}>
+            批量分配 {showBatchMenu ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </button>
           {onDetachWindow && (
-            <button className="btn btn-sm" onClick={onDetachWindow} title="把代理池拆成独立窗口拖到副屏">
-              <ExternalLink size={13} /> 弹出副屏
+            <button className="btn btn-sm" onClick={onDetachWindow} title="弹出独立副屏窗口">
+              <ExternalLink size={13} /> 副屏
             </button>
           )}
         </div>
       </div>
 
-      {/* 内置 sing-box 代理内核控制卡片 */}
-      <div
-        className="card"
-        style={{
-          marginBottom: 14,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-          borderColor: sbStatus?.running ? 'var(--success)' : 'var(--border)'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 10,
-              background: sbStatus?.running ? 'var(--success-soft)' : 'var(--accent-soft)',
-              color: sbStatus?.running ? 'var(--success)' : 'var(--accent)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}
-          >
-            <Cpu size={17} />
-          </div>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: 13, display: 'flex', alignItems: 'center', gap: 7 }}>
-              <span>内置 sing-box 多端口代理内核</span>
-              <span className={`latency-tag ${sbStatus?.running ? 'fast' : 'mid'}`}>
-                {sbStatus?.running
-                  ? `运行中 · 已映射 ${sbStatus.mappings.length} 独立端口`
-                  : sbStatus?.installed
-                    ? '内核已就绪（待启动）'
-                    : '未检测到内核'}
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-              粘贴订阅链接拉取 VLESS / VMess / Trojan / SS 节点后，点右侧按钮直接在本机开出 {startPort} 起的独立端口，一键实现“一号一国一 IP”。
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
-          <button
-            className="btn btn-primary btn-sm"
-            disabled={sbLoading || !sbStatus?.installed}
-            onClick={() => handleStartSingBox(true)}
-          >
-            <Play size={12} /> {sbLoading ? '启动中...' : '启动内核并一键分配全部账号'}
+      {/* 折叠批量分配条（不占日常主视觉） */}
+      {showBatchMenu && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap'
+          }}
+        >
+          <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 700 }}>批量快捷分配：</span>
+          <button className="btn btn-primary btn-sm" onClick={() => onBatchAssign('random')}>
+            <Shuffle size={12} /> 随机分配海外号
+          </button>
+          <button className="btn btn-sm" onClick={() => onBatchAssign('sequential')}>
+            <ListOrdered size={12} /> 顺序分配
+          </button>
+          <button className="btn btn-sm" onClick={() => onBatchAssign('missing')}>
+            <Wand2 size={12} /> 补全未分配 ({accounts.length - boundCount})
           </button>
           <button
             className="btn btn-sm"
             disabled={sbLoading || !sbStatus?.installed}
-            onClick={() => handleStartSingBox(false)}
+            onClick={() => handleStartSingBox(true)}
+            title="用内置 sing-box 启动全部订阅端口并自动分配"
           >
-            仅映射端口
+            <Play size={12} /> 重启内核并全量分配
           </button>
-          {sbStatus?.running && (
-            <button className="btn btn-danger btn-sm" onClick={handleStopSingBox}>
-              <Square size={11} /> 停止内核
-            </button>
-          )}
         </div>
-      </div>
+      )}
 
-      {/* 纯净家宽雷达中心 + 内嵌 XBuding 纯净度工作台 */}
-      <PurityAndVpnGatePanel
-        accounts={accounts}
-        defaultUpstreamProxy={
-          proxies.find((p) => /127\.0\.0\.1:(7890|7897)/.test(p.proxyUrl))?.proxyUrl || 'http://127.0.0.1:7890'
-        }
-        onAddProxies={onAddProxies}
-        onApplyRadarMappings={onApplyRadarMappings}
-        onAfterAssignPlatforms={(pfs) => {
-          // 分配后自动把下方账号列表切到目标平台（如 TikTok），一眼就能看到已经同步绑定成功
-          if (pfs && pfs.length === 1) {
-            setPlatformGroupFilter(pfs[0]);
-          } else if (pfs && pfs.length > 1) {
-            setPlatformGroupFilter(pfs[0]);
-          }
-        }}
-        onNotify={onNotify}
-        externalInspectIp={inspectIp}
-        singboxSyncKey={`${sbStatus?.running ? 'on' : 'off'}-${sbStatus?.mappings?.length || 0}`}
-      />
-
-      <div style={{ display: 'grid', gridTemplateColumns: '1.05fr 1.15fr', gap: 14, alignItems: 'start' }}>
+      {/* 主工作区首屏直达：左栏账号出口绑定 + 右栏导入与节点管理 */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr', gap: 14, alignItems: 'start' }}>
         {/* 左栏：按软件分组的账号代理绑定表 */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <div style={{ fontWeight: 800, fontSize: 13.5 }}>按软件分组账号 ({filteredAccounts.length})</div>
+            <div style={{ fontWeight: 800, fontSize: 13.5 }}>账号出口配置 ({filteredAccounts.length})</div>
             <select
               className="select"
               style={{ width: 'auto', padding: '3px 8px', fontSize: 11.5 }}
@@ -534,7 +542,7 @@ export const ProxyPoolView: React.FC<Props> = ({
                 }}
               >
                 <BeanAvatar variant={acc.avatarVariant ?? idx} size={28} online={acc.status === 'online'} />
-                <div style={{ minWidth: 112, maxWidth: 138 }}>
+                <div style={{ minWidth: 112, maxWidth: 142 }}>
                   <div style={{ fontWeight: 700, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {acc.name}
                   </div>
@@ -547,7 +555,12 @@ export const ProxyPoolView: React.FC<Props> = ({
                         className={`latency-tag ${(purityMap[acc.id].riskScore ?? 50) <= 30 ? 'fast' : (purityMap[acc.id].riskScore ?? 50) < 60 ? 'mid' : 'slow'}`}
                         style={{ cursor: 'pointer', fontSize: 10 }}
                         title={(purityMap[acc.id].warnings || []).join(' · ') || '点击在 XBuding 查看详情'}
-                        onClick={() => purityMap[acc.id].ip && setInspectIp(purityMap[acc.id].ip!)}
+                        onClick={() => {
+                          if (purityMap[acc.id].ip) {
+                            setShowFreeRadarTools(true);
+                            setInspectIp(purityMap[acc.id].ip!);
+                          }
+                        }}
                       >
                         风险{purityMap[acc.id].riskScore}·{purityMap[acc.id].isResidential ? '家宽' : '机房'}
                       </span>
@@ -562,12 +575,16 @@ export const ProxyPoolView: React.FC<Props> = ({
                   onChange={(e) => {
                     const val = e.target.value;
                     const found = usableProxies.find((p) => p.proxyUrl === val);
-                    onAssignProxyToAccount(acc.id, val, found?.id, found?.countryCode, found?.region);
+                    const cc = found?.resolvedCountry && found.resolvedCountry !== 'INFO' ? found.resolvedCountry : found?.countryCode;
+                    onAssignProxyToAccount(acc.id, val, found?.id, cc, found?.region);
                   }}
                 >
                   {usableProxies.map((p) => (
                     <option key={p.id} value={p.proxyUrl}>
-                      {p.label} ({p.proxyUrl})
+                      {p.resolvedCountry && !['AUTO', 'INFO', 'SYS', 'CN'].includes(p.resolvedCountry)
+                        ? `[${p.resolvedCountry}] `
+                        : ''}
+                      {p.label}
                     </option>
                   ))}
                 </select>
@@ -593,21 +610,52 @@ export const ProxyPoolView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* 右栏：一键智能订阅/代理联动 + 节点列表（手动工具默认收起，避免误操作） */}
+        {/* 右栏：合并后的极简导入卡（含 sing-box 状态）+ 清晰按国家分组的节点列表 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div style={{ fontWeight: 800, fontSize: 13 }}>⚡ 智能订阅 / 住宅 IP 一键联动（自动解析 + 自动开端口）</div>
-              <button className="btn btn-sm" style={{ fontSize: 11 }} onClick={() => setShowManualTools((v) => !v)}>
-                {showManualTools ? '收起手动工具' : '手动端口/批量导入'}
-              </button>
+          <div
+            className="card"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+              borderColor: sbStatus?.running ? 'var(--success)' : 'var(--border)'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ fontWeight: 800, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cpu size={14} color={sbStatus?.running ? 'var(--success)' : 'var(--accent)'} />
+                <span>导入代理（机场订阅 / 静态家宽）</span>
+                <span className={`latency-tag ${sbStatus?.running ? 'fast' : 'mid'}`} style={{ fontSize: 10.5 }}>
+                  {sbStatus?.running ? `运行中 · ${sbStatus.mappings.length} 端口` : '内核待启动'}
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                {sbStatus?.running ? (
+                  <button className="btn btn-danger btn-sm" style={{ fontSize: 11, padding: '2px 8px' }} onClick={handleStopSingBox}>
+                    <Square size={10} /> 停止内核
+                  </button>
+                ) : (
+                  <button
+                    className="btn btn-sm"
+                    style={{ fontSize: 11, padding: '2px 8px' }}
+                    disabled={sbLoading || !sbStatus?.installed}
+                    onClick={() => handleStartSingBox(false)}
+                  >
+                    <Play size={10} /> 启动端口
+                  </button>
+                )}
+                <button className="btn btn-sm" style={{ fontSize: 11, padding: '2px 8px' }} onClick={() => setShowManualTools((v) => !v)}>
+                  {showManualTools ? '收起批量' : '批量/端口段'}
+                </button>
+              </div>
             </div>
+
             <div style={{ display: 'flex', gap: 8 }}>
               <input
                 className="input"
                 value={subUrl}
                 onChange={(e) => setSubUrl(e.target.value)}
-                placeholder="粘贴机场订阅链接 https://... 或住宅代理 socks5://user:pass@ip:port"
+                placeholder="粘贴机场订阅链接，或独享静态家宽 socks5://账号:密码@IP:端口"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleFetchSubscription(true);
                 }}
@@ -617,19 +665,34 @@ export const ProxyPoolView: React.FC<Props> = ({
                 onClick={() => handleFetchSubscription(true)}
                 disabled={fetchingSub || sbLoading || !subUrl.trim()}
               >
-                <Download size={13} /> {fetchingSub || sbLoading ? '联动解析中...' : '一键导入并建端口'}
+                <Download size={13} /> {fetchingSub || sbLoading ? '处理中...' : '一键导入'}
               </button>
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              • 贴 <strong>机场订阅链接（如 iKuuu 订阅）</strong>：自动解析全部国家节点 + 自动启动内置 sing-box 开出 {startPort}+ 独立本地端口并入池（不走 OpenVPN，最稳最快）；<br />
-              • 贴 <strong>付费住宅 IP（socks5/http/ip:端口:账号:密码）</strong>：自动识别并加入代理池，左侧账号直接选就能用。
+              贴 <strong>iKuuu 等订阅链接</strong> 自动开出多国独立端口；贴 <strong>付费静态住宅 IP</strong>（支持 <code>socks5://</code>、<code>http://</code>、<code>IP:端口:账号:密码</code>）直接入池，左侧选中即用。
             </div>
           </div>
 
           {showManualTools && (
             <>
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-                <div style={{ fontWeight: 800, fontSize: 13 }}>本地代理端口段一键生成（如 45001 起）</div>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>批量导入静态住宅 IP / 代理（每行 1 条）</div>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  value={bulkInput}
+                  onChange={(e) => setBulkInput(e.target.value)}
+                  placeholder="socks5://user:pass@ip:port 或 http://user:pass@ip:port 或 ip:port:user:pass"
+                />
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button className="btn btn-primary btn-sm" onClick={handleBulkImport} disabled={!bulkInput.trim()}>
+                    <Plus size={12} /> 批量加入代理池
+                  </button>
+                </div>
+              </div>
+
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>本地端口段手动生成（进阶）</div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 8, alignItems: 'end' }}>
                   <div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>起始端口</div>
@@ -646,24 +709,8 @@ export const ProxyPoolView: React.FC<Props> = ({
                       <option value="socks5">SOCKS5</option>
                     </select>
                   </div>
-                  <button className="btn btn-primary" onClick={handleGeneratePortRange}>
+                  <button className="btn btn-sm" onClick={handleGeneratePortRange}>
                     <Plus size={13} /> 生成
-                  </button>
-                </div>
-              </div>
-
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ fontWeight: 800, fontSize: 13 }}>手动批量导入代理（每行 1 条）</div>
-                <textarea
-                  className="textarea"
-                  rows={3}
-                  value={bulkInput}
-                  onChange={(e) => setBulkInput(e.target.value)}
-                  placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808 或 http://user:pass@ip:port"
-                />
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button className="btn btn-sm" onClick={handleBulkImport} disabled={!bulkInput.trim()}>
-                    <Plus size={12} /> 加入代理池
                   </button>
                 </div>
               </div>
@@ -672,14 +719,14 @@ export const ProxyPoolView: React.FC<Props> = ({
 
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-              <span style={{ fontWeight: 800, fontSize: 13 }}>节点列表 ({filteredProxies.length})</span>
+              <span style={{ fontWeight: 800, fontSize: 13 }}>可用节点 ({filteredProxies.length})</span>
               <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                 <button
                   className={`filter-pill ${regionFilter === 'ALL' ? 'active' : ''}`}
                   style={{ flex: 'none', padding: '2px 8px' }}
                   onClick={() => setRegionFilter('ALL')}
                 >
-                  全部 ({proxies.length})
+                  全部 ({normalizedProxies.length})
                 </button>
                 {regions.map(([code, cnt]) => (
                   <button
@@ -694,7 +741,7 @@ export const ProxyPoolView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 330, overflowY: 'auto' }}>
               {filteredProxies.map((p) => (
                 <div
                   key={p.id}
@@ -721,7 +768,7 @@ export const ProxyPoolView: React.FC<Props> = ({
                           fontWeight: 800
                         }}
                       >
-                        {p.protocol.toUpperCase()}
+                        {p.resolvedCountry || p.protocol.toUpperCase()}
                       </span>
                       <span>{p.label}</span>
                     </div>
@@ -751,6 +798,66 @@ export const ProxyPoolView: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* 底部折叠抽屉：XBuding 纯净度工作台 + 免费家宽雷达（VPN Gate 备用，默认收起，保持主页面极简清爽） */}
+      <div style={{ marginTop: 14 }}>
+        <div
+          className="card"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            cursor: 'pointer',
+            marginBottom: showFreeRadarTools ? 10 : 0
+          }}
+          onClick={() => setShowFreeRadarTools((v) => !v)}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ShieldCheck size={15} color="var(--accent)" />
+            <span style={{ fontWeight: 800, fontSize: 13 }}>
+              进阶备用工具：XBuding 纯净度工作台 · 免费家宽雷达（VPN Gate）
+            </span>
+            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              平时用自有静态家宽 + iKuuu 多国端口时无需展开
+            </span>
+          </div>
+          <button
+            className="btn btn-sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowFreeRadarTools((v) => !v);
+            }}
+          >
+            {showFreeRadarTools ? (
+              <>收起 <ChevronUp size={13} /></>
+            ) : (
+              <>展开备用工具 <ChevronDown size={13} /></>
+            )}
+          </button>
+        </div>
+
+        {showFreeRadarTools && (
+          <PurityAndVpnGatePanel
+            accounts={accounts}
+            defaultUpstreamProxy={
+              proxies.find((p) => /127\.0\.0\.1:(7890|7897)/.test(p.proxyUrl))?.proxyUrl || 'http://127.0.0.1:7890'
+            }
+            onAddProxies={onAddProxies}
+            onApplyRadarMappings={onApplyRadarMappings}
+            onAfterAssignPlatforms={(pfs) => {
+              if (pfs && pfs.length >= 1) {
+                setPlatformGroupFilter(pfs[0]);
+              }
+            }}
+            onNotify={onNotify}
+            externalInspectIp={inspectIp}
+            singboxSyncKey={`${sbStatus?.running ? 'on' : 'off'}-${sbStatus?.mappings?.length || 0}`}
+          />
+        )}
       </div>
     </div>
   );
