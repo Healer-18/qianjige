@@ -411,7 +411,24 @@ app.on('web-contents-created', (_event, contents) => {
     contents.on('will-frame-navigate', (event) => blockUnknownProtocol(event, event?.url));
 
     contents.setWindowOpenHandler(({ url, frameName, features, disposition }) => {
-      const targetUrl = (url || '').trim();
+      const openerUrl = (() => {
+        try {
+          return contents.getURL() || '';
+        } catch {
+          return '';
+        }
+      })();
+      let targetUrl = (url || '').trim();
+      // 规范化协议相对路径与相对路径（如抖音/小红书/B站常见的 //www.douyin.com/user/... 或 /user/...），避免误丢弃点击
+      if (targetUrl && targetUrl !== 'about:blank' && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(targetUrl)) {
+        try {
+          if (openerUrl && /^https?:\/\//i.test(openerUrl)) {
+            targetUrl = new URL(targetUrl, openerUrl).toString();
+          } else if (targetUrl.startsWith('//')) {
+            targetUrl = `https:${targetUrl}`;
+          }
+        } catch {}
+      }
       if (targetUrl && !SAFE_WEB_PROTO_RE.test(targetUrl)) {
         return { action: 'deny' };
       }
@@ -429,13 +446,6 @@ app.on('web-contents-created', (_event, contents) => {
         return { action: 'deny' };
       }
 
-      const openerUrl = (() => {
-        try {
-          return contents.getURL() || '';
-        } catch {
-          return '';
-        }
-      })();
       const isBlankPopup = !targetUrl || targetUrl === 'about:blank';
       const isAuthUrl = AUTH_POPUP_RE.test(targetUrl);
       const hasPopupFeatures = Boolean(features && /width=|height=|popup/i.test(features));
@@ -445,7 +455,7 @@ app.on('web-contents-created', (_event, contents) => {
       if (isBlankPopup || isAuthUrl || hasPopupFeatures || isAiConnectorPopup) {
         const nowTs = Date.now();
         const prevPopTs = lastPopupAtByWebContents.get(contents.id) || 0;
-        if (nowTs - prevPopTs < 1500) {
+        if (nowTs - prevPopTs < 500) {
           return { action: 'deny' };
         }
 
@@ -502,8 +512,8 @@ app.on('web-contents-created', (_event, contents) => {
         };
       }
 
-      // 普通信息流文章/视频外链：在当前浮窗内开子页，关闭立刻返回原列表不丢滚动条
-      if (/^https?:\/\//i.test(targetUrl) && mainWindow && !mainWindow.isDestroyed()) {
+      // 普通信息流文章/视频/图片预览外链：在当前浮窗内开子页（支持 http/https/blob/data），关闭立刻返回原列表不丢滚动条
+      if (/^(https?|blob|data):/i.test(targetUrl) && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('webview:open-subpage', {
           webContentsId: contents.id,
           url: targetUrl
@@ -512,16 +522,42 @@ app.on('web-contents-created', (_event, contents) => {
       return { action: 'deny' };
     });
 
-    // 确保由登录弹窗新打开的窗口同样使用纯净 Chrome UA（绝不被 Google 风控拦截），并登记以防重复堆叠弹窗
+    // 确保由登录弹窗新打开的窗口同样使用纯净 Chrome UA（绝不被 Google 风控拦截），登记以防重复堆叠弹窗，并处理弹窗内部再次点击链接
     contents.on('did-create-window', (childWin) => {
       try {
         childWin.webContents.setUserAgent(CLEAN_CHROME_UA);
+      } catch {}
+      try {
+        childWin.webContents.setWindowOpenHandler(({ url: childUrl }) => {
+          let nextUrl = String(childUrl || '').trim();
+          if (!nextUrl || nextUrl === 'about:blank') return { action: 'deny' };
+          if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(nextUrl)) {
+            try {
+              const base = childWin.webContents.getURL() || '';
+              if (/^https?:\/\//i.test(base)) nextUrl = new URL(nextUrl, base).toString();
+              else if (nextUrl.startsWith('//')) nextUrl = `https:${nextUrl}`;
+            } catch {}
+          }
+          if (!SAFE_WEB_PROTO_RE.test(nextUrl)) return { action: 'deny' };
+          if (AUTH_POPUP_RE.test(nextUrl)) {
+            childWin.loadURL(nextUrl).catch(() => {});
+            return { action: 'deny' };
+          }
+          if (/^https?:\/\//i.test(nextUrl) && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('webview:open-subpage', {
+              webContentsId: contents.id,
+              url: nextUrl
+            });
+          }
+          return { action: 'deny' };
+        });
       } catch {}
       activeAuthPopups.set(contents.id, childWin);
       childWin.on('closed', () => {
         if (activeAuthPopups.get(contents.id) === childWin) {
           activeAuthPopups.delete(contents.id);
         }
+        lastPopupAtByWebContents.delete(contents.id);
       });
     });
 

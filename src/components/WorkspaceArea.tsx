@@ -59,6 +59,7 @@ export interface WebviewHandle {
   openSubpage: (url: string) => void;
   triggerDockedChrome?: (url?: string) => void;
   getWebContentsId: () => number | null;
+  matchesWebContentsId?: (webContentsId: number) => boolean;
 }
 
 interface CardRect {
@@ -1325,7 +1326,17 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
       }
     };
   }, [isDockedChrome, account.id]);
-  const [subpageUrl, setSubpageUrl] = useState<string | null>(null);
+  const [subpageInitialUrl, setSubpageInitialUrl] = useState<string | null>(null);
+  const [subpageDisplayUrl, setSubpageDisplayUrl] = useState<string | null>(null);
+  const [subCanGoBack, setSubCanGoBack] = useState(false);
+  const subpageInitialUrlRef = useRef<string | null>(null);
+  subpageInitialUrlRef.current = subpageInitialUrl;
+  const closeSubpage = useCallback(() => {
+    setSubpageInitialUrl(null);
+    setSubpageDisplayUrl(null);
+    setSubCanGoBack(false);
+    subWebviewRef.current = null;
+  }, []);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [domReady, setDomReady] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -1517,7 +1528,21 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           wv.reload();
         } catch {}
       },
-      openSubpage: (url: string) => setSubpageUrl(url),
+      openSubpage: (url: string) => {
+        const nextUrl = String(url || '').trim();
+        if (!nextUrl) return;
+        // 如果子页已经打开，直接调用 loadURL 跳转以保留浏览历史并支持连续点击跳转
+        if (subpageInitialUrlRef.current && subWebviewRef.current) {
+          try {
+            subWebviewRef.current.loadURL(nextUrl);
+            setSubpageDisplayUrl(nextUrl);
+            return;
+          } catch {}
+        }
+        setSubpageInitialUrl(nextUrl);
+        setSubpageDisplayUrl(nextUrl);
+        setSubCanGoBack(false);
+      },
       triggerDockedChrome: () => {
         if (hiddenRef.current) return;
         if (!autoTriggeredRef.current) {
@@ -1532,6 +1557,15 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
         } catch {
           return null;
         }
+      },
+      matchesWebContentsId: (webContentsId: number) => {
+        try {
+          if (wv.getWebContentsId?.() === webContentsId) return true;
+        } catch {}
+        try {
+          if (subWebviewRef.current?.getWebContentsId?.() === webContentsId) return true;
+        } catch {}
+        return false;
       }
     };
     onRegisterHandle(account.id, handle);
@@ -1820,10 +1854,33 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           <button onClick={() => onChangeZoom(Math.min(1.25, Number((zoom + 0.1).toFixed(2))))}>+</button>
         </div>
 
-        <button className="mini-icon-btn" title="后退" onClick={() => { try { webviewRef.current?.goBack(); } catch {} }}>
+        <button
+          className="mini-icon-btn"
+          title="后退"
+          onClick={() => {
+            try {
+              if (subpageInitialUrlRef.current && subWebviewRef.current) {
+                if (subWebviewRef.current.canGoBack?.()) subWebviewRef.current.goBack();
+                else closeSubpage();
+              } else {
+                webviewRef.current?.goBack();
+              }
+            } catch {}
+          }}
+        >
           <ArrowLeft size={13} />
         </button>
-        <button className="mini-icon-btn" title="刷新" onClick={() => { setLoadError(null); try { webviewRef.current?.reload(); } catch {} }}>
+        <button
+          className="mini-icon-btn"
+          title="刷新"
+          onClick={() => {
+            setLoadError(null);
+            try {
+              if (subpageInitialUrlRef.current && subWebviewRef.current) subWebviewRef.current.reload();
+              else webviewRef.current?.reload();
+            } catch {}
+          }}
+        >
           <RefreshCw size={12} />
         </button>
 
@@ -1846,7 +1903,8 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           className="mini-icon-btn"
           title="一键截取当前网页高清图到剪贴板（直接 Ctrl+V 发送）"
           onClick={async () => {
-            const wcId = webviewRef.current?.getWebContentsId?.();
+            const activeWv = subpageInitialUrlRef.current && subWebviewRef.current ? subWebviewRef.current : webviewRef.current;
+            const wcId = activeWv?.getWebContentsId?.();
             if (!wcId || !window.aihub) return;
             const res = await window.aihub.captureWebview({ webContentsId: wcId });
             if (res.ok) onNotify?.(`已截取「${account.name}」网页画面到剪贴板，按 Ctrl+V 即可粘贴`);
@@ -2033,12 +2091,35 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
           </div>
         )}
 
-        {subpageUrl && (
+        {subpageInitialUrl && (
           <div className="subpage-overlay">
             <div className="subpage-bar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-                <button className="btn btn-primary btn-sm" onClick={() => setSubpageUrl(null)}>
+                <button className="btn btn-primary btn-sm" onClick={closeSubpage}>
                   <ArrowLeft size={12} /> 返回原列表
+                </button>
+                <button
+                  className="mini-icon-btn"
+                  title={subCanGoBack ? '返回子页上一页' : '返回原列表'}
+                  onClick={() => {
+                    try {
+                      if (subWebviewRef.current?.canGoBack?.()) subWebviewRef.current.goBack();
+                      else closeSubpage();
+                    } catch {
+                      closeSubpage();
+                    }
+                  }}
+                >
+                  <ArrowLeft size={12} />
+                </button>
+                <button
+                  className="mini-icon-btn"
+                  title="刷新子页"
+                  onClick={() => {
+                    try { subWebviewRef.current?.reload(); } catch {}
+                  }}
+                >
+                  <RefreshCw size={12} />
                 </button>
                 <button
                   className="mini-icon-btn"
@@ -2084,7 +2165,7 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                   </button>
                 </div>
                 <span style={{ fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {subpageUrl}
+                  {subpageDisplayUrl || subpageInitialUrl}
                 </span>
               </div>
               <button
@@ -2094,10 +2175,10 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
               >
                 <Languages size={12} color="#2563eb" />
               </button>
-              <button className="mini-icon-btn" title="在系统浏览器打开" onClick={() => window.aihub?.openExternal(subpageUrl)}>
+              <button className="mini-icon-btn" title="在系统浏览器打开" onClick={() => window.aihub?.openExternal(subpageDisplayUrl || subpageInitialUrl)}>
                 <ExternalLink size={12} />
               </button>
-              <button className="mini-icon-btn" title="关闭子页" onClick={() => setSubpageUrl(null)}>
+              <button className="mini-icon-btn" title="关闭子页" onClick={closeSubpage}>
                 <X size={14} />
               </button>
             </div>
@@ -2107,20 +2188,35 @@ const IsolatedBrowserCard: React.FC<SingleWindowProps> = React.memo(({
                   subWebviewRef.current = el;
                   if (el && !el.__qjSubBound) {
                     el.__qjSubBound = true;
+                    const syncSubNavState = (navUrl?: string) => {
+                      try {
+                        const cur = navUrl || el.getURL?.();
+                        if (cur) setSubpageDisplayUrl(cur);
+                        setSubCanGoBack(Boolean(el.canGoBack?.()));
+                      } catch {}
+                    };
                     el.addEventListener('dom-ready', () => {
                       try {
                         el.setZoomFactor(subZoom);
                         el.send?.('qianji:auto-translate', { enabled: autoChineseRef.current, force: false });
                       } catch {}
+                      syncSubNavState();
                     });
-                    el.addEventListener('did-navigate-in-page', () => {
+                    el.addEventListener('did-navigate', (ev: any) => {
+                      syncSubNavState(ev?.url);
+                    });
+                    el.addEventListener('did-navigate-in-page', (ev: any) => {
+                      syncSubNavState(ev?.url);
                       if (autoChineseRef.current) {
                         try { el.send?.('qianji:auto-translate', { enabled: true, force: false }); } catch {}
                       }
                     });
+                    el.addEventListener('did-stop-loading', () => {
+                      syncSubNavState();
+                    });
                   }
                 }}
-                src={subpageUrl}
+                src={subpageInitialUrl}
                 partition={account.partition}
                 preload={webviewPreloadUrl || undefined}
                 useragent={account.userAgent || undefined}

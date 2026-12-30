@@ -537,7 +537,10 @@ export default function App() {
     });
     const unsubSubpage = window.aihub?.onWebviewOpenSubpage(({ webContentsId, url }) => {
       for (const handle of webviewHandlesRef.current.values()) {
-        if (handle.getWebContentsId() === webContentsId) {
+        const hit = handle.matchesWebContentsId
+          ? handle.matchesWebContentsId(webContentsId)
+          : handle.getWebContentsId() === webContentsId;
+        if (hit) {
           handle.openSubpage(url);
           return;
         }
@@ -545,7 +548,10 @@ export default function App() {
     });
     const unsubGoogleAuth = window.aihub?.onGoogleAuthDetected?.(({ webContentsId, url }) => {
       for (const handle of webviewHandlesRef.current.values()) {
-        if (handle.getWebContentsId() === webContentsId) {
+        const hit = handle.matchesWebContentsId
+          ? handle.matchesWebContentsId(webContentsId)
+          : handle.getWebContentsId() === webContentsId;
+        if (hit) {
           handle.triggerDockedChrome?.(url);
           return;
         }
