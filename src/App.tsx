@@ -95,7 +95,9 @@ export default function App() {
   const [editingAccount, setEditingAccount] = useState<AccountItem | null>(null);
   const [proxyTargetAccount, setProxyTargetAccount] = useState<AccountItem | null>(null);
   const [updateModalData, setUpdateModalData] = useState<UpdateModalData | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateModalData | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const lastUpdateCheckAtRef = useRef<number>(0);
   const [dockedChromeIds, setDockedChromeIds] = useState<string[]>([]);
   const [dockSyncTick, setDockSyncTick] = useState(0);
   const [cookieTargetId, setCookieTargetId] = useState<string | null>(null);
@@ -584,9 +586,15 @@ export default function App() {
     async (silent = false) => {
       if (!window.aihub?.checkUpdate) return;
       setCheckingUpdate(true);
+      lastUpdateCheckAtRef.current = Date.now();
       try {
         const res = await window.aihub.checkUpdate();
         if (!res?.ok) return;
+        if (res.hasUpdate) {
+          setAvailableUpdate(res);
+        } else {
+          setAvailableUpdate(null);
+        }
         if (silent) {
           if (res.hasUpdate && res.latestVersion !== state.ignoredUpdateVersion) {
             setUpdateModalData(res);
@@ -601,15 +609,34 @@ export default function App() {
     [state.ignoredUpdateVersion]
   );
 
-  // 软件启动后 4 秒自动静默检测新版本；一旦发现新版本自动拉起更新页面弹窗
+  // 自动推送最新版本弹窗：启动 3.5 秒检测 + 后台每 30 分钟定时检测 + 窗口重新聚焦（距上次 ≥ 15 分钟）自动检测
   const autoCheckedUpdateRef = useRef(false);
   useEffect(() => {
-    if (!loaded || detachedTab || autoCheckedUpdateRef.current) return;
-    autoCheckedUpdateRef.current = true;
-    const t = setTimeout(() => {
+    if (!loaded || detachedTab) return;
+    if (!autoCheckedUpdateRef.current) {
+      autoCheckedUpdateRef.current = true;
+      const bootTimer = setTimeout(() => {
+        checkAppUpdate(true);
+      }, 3500);
+      return () => clearTimeout(bootTimer);
+    }
+  }, [loaded, detachedTab, checkAppUpdate]);
+
+  useEffect(() => {
+    if (!loaded || detachedTab) return;
+    const intervalId = window.setInterval(() => {
       checkAppUpdate(true);
-    }, 4200);
-    return () => clearTimeout(t);
+    }, 30 * 60 * 1000);
+    const onFocusCheck = () => {
+      if (Date.now() - lastUpdateCheckAtRef.current >= 15 * 60 * 1000) {
+        checkAppUpdate(true);
+      }
+    };
+    window.addEventListener('focus', onFocusCheck);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusCheck);
+    };
   }, [loaded, detachedTab, checkAppUpdate]);
 
   const pinPlatformToRail = useCallback(
@@ -837,7 +864,16 @@ export default function App() {
           ].slice(0, 60),
           accounts: prev.accounts.map((a) =>
             a.id === accountId
-              ? { ...a, sentCount: (a.sentCount || 0) + 1, protocolMessages: [...(a.protocolMessages || []), replyMsg].slice(-60) }
+              ? {
+                  ...a,
+                  sentCount: (a.sentCount || 0) + 1,
+                  apiUsage: {
+                    calls: (a.apiUsage?.calls || 0) + 1,
+                    fails: (a.apiUsage?.fails || 0) + (res?.ok ? 0 : 1),
+                    totalLatencyMs: (a.apiUsage?.totalLatencyMs || 0) + (res?.latencyMs || 0)
+                  },
+                  protocolMessages: [...(a.protocolMessages || []), replyMsg].slice(-60)
+                }
               : a
           ),
           chatGroups: finalGroupReply
@@ -1740,15 +1776,39 @@ export default function App() {
   };
 
   const handleExportBackup = async () => {
-    const res = await window.aihub?.exportBackup(state);
-    if (res?.ok) notify(`完整备份已保存到：${res.filePath}`);
+    const passphrase = window.prompt('可选：输入备份加密口令（至少 4 位，强烈建议设置以保护账号资产；留空则导出普通 JSON）', '') || '';
+    if (passphrase && passphrase.trim().length < 4) {
+      notify('加密口令至少需要 4 个字符，已取消导出');
+      return;
+    }
+    const res = await window.aihub?.exportBackup(
+      passphrase.trim() ? { payload: state, passphrase: passphrase.trim() } : state
+    );
+    if (res?.ok) {
+      notify(res.encrypted ? `已导出 AES-256 加密备份：${res.filePath}` : `备份已保存到：${res.filePath}（未加密，请妥善保管）`);
+    }
   };
 
   const handleImportBackup = async () => {
-    const res = await window.aihub?.importBackup();
-    if (res?.ok && res.data && Array.isArray(res.data.accounts)) {
-      setState(res.data);
-      notify(`已恢复备份（包含 ${res.data.accounts.length} 个账号）`);
+    const first = await window.aihub?.importBackup();
+    if (!first || first.canceled) return;
+    if (!first.ok && first.code === 'PASSPHRASE_REQUIRED' && first.filePath) {
+      const passphrase = window.prompt('检测到这是一个加密备份文件，请输入解密口令：', '') || '';
+      if (!passphrase) return;
+      const second = await window.aihub?.importBackup({ filePath: first.filePath, passphrase });
+      if (second?.ok && second.data && Array.isArray(second.data.accounts)) {
+        setState(second.data);
+        notify(`已成功解密并恢复备份（包含 ${second.data.accounts.length} 个账号）`);
+      } else {
+        notify(second?.error || '解密失败，请核对口令');
+      }
+      return;
+    }
+    if (first.ok && first.data && Array.isArray(first.data.accounts)) {
+      setState(first.data);
+      notify(`已恢复备份（包含 ${first.data.accounts.length} 个账号）`);
+    } else if (!first.ok) {
+      notify(first.error || '读取备份文件失败');
     }
   };
 
@@ -1897,6 +1957,11 @@ export default function App() {
         onMenuOpenChange={setTopMenuOpen}
         isMaximized={isMaximized}
         skillCount={skills.length}
+        availableUpdateVersion={availableUpdate?.latestVersion}
+        onOpenUpdateModal={() => {
+          if (availableUpdate) setUpdateModalData(availableUpdate);
+          else checkAppUpdate(false);
+        }}
       />
 
       <div className="main-body">

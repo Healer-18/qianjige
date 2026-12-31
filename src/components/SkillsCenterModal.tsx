@@ -12,7 +12,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { AccountItem, SkillItem } from '../types';
+import { AccountItem, SkillItem, SkillPreviewInfo } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
 interface Props {
@@ -60,6 +60,7 @@ export const SkillsCenterModal: React.FC<Props> = ({
   const [previewSkill, setPreviewSkill] = useState<SkillItem | null>(null);
   const [githubUrls, setGithubUrls] = useState('');
   const [fetchingGh, setFetchingGh] = useState(false);
+  const [ghPreview, setGhPreview] = useState<SkillPreviewInfo | null>(null);
 
   // 新建技能表单
   const [newName, setNewName] = useState('');
@@ -90,17 +91,51 @@ export const SkillsCenterModal: React.FC<Props> = ({
   const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
 
   const handleFetchGithubUrls = async () => {
-    const lines = githubUrls
+    const firstLine = githubUrls
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) return;
+      .filter(Boolean)[0];
+    if (!firstLine) return;
     setFetchingGh(true);
-    for (const u of lines) {
-      await onFetchGithub(u);
+    try {
+      if (window.aihub?.previewGithubSkill) {
+        const res = await window.aihub.previewGithubSkill({ url: firstLine });
+        if (res?.ok) {
+          setGhPreview(res);
+          return;
+        }
+        setGhPreview(res || { ok: false, error: '拉取失败' });
+        return;
+      }
+      await onFetchGithub(firstLine);
+      setGithubUrls('');
+    } finally {
+      setFetchingGh(false);
     }
-    setFetchingGh(false);
-    setGithubUrls('');
+  };
+
+  const handleConfirmGhImport = async () => {
+    if (!ghPreview?.ok || !ghPreview.sourceUrl || !ghPreview.content) return;
+    setFetchingGh(true);
+    try {
+      if (window.aihub?.confirmGithubSkillImport) {
+        const res = await window.aihub.confirmGithubSkillImport({
+          sourceUrl: ghPreview.sourceUrl,
+          content: ghPreview.content
+        });
+        if (res?.ok) {
+          onRescan();
+          setGhPreview(null);
+          setGithubUrls('');
+        }
+      } else {
+        await onFetchGithub(ghPreview.sourceUrl);
+        setGhPreview(null);
+        setGithubUrls('');
+      }
+    } finally {
+      setFetchingGh(false);
+    }
   };
 
   const handleCreate = async () => {
@@ -242,10 +277,10 @@ export const SkillsCenterModal: React.FC<Props> = ({
               {/* 右栏：GitHub 链接导入 + 目标账号选择 */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div className="card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5 }}>GitHub 技能链接直接拉取（可选，每行 1 个链接）</div>
+                  <div style={{ fontWeight: 700, fontSize: 12.5 }}>GitHub 技能链接审查导入（先预览内容与风险，确认后才启用）</div>
                   <textarea
                     className="textarea"
-                    rows={3}
+                    rows={2}
                     value={githubUrls}
                     onChange={(e) => setGithubUrls(e.target.value)}
                     placeholder="https://github.com/owner/repo/blob/main/SKILL.md"
@@ -256,8 +291,52 @@ export const SkillsCenterModal: React.FC<Props> = ({
                     disabled={fetchingGh || !githubUrls.trim()}
                     style={{ alignSelf: 'flex-end' }}
                   >
-                    <Download size={12} /> {fetchingGh ? '正在下载...' : '拉取到本地仓库'}
+                    <Download size={12} /> {fetchingGh ? '正在拉取预览...' : '拉取并安全审查预览'}
                   </button>
+                  {ghPreview && (
+                    <div
+                      style={{
+                        borderRadius: 8,
+                        padding: 8,
+                        fontSize: 11.5,
+                        border: `1px solid ${!ghPreview.ok || ghPreview.risk?.level === 'high' ? 'var(--danger)' : 'var(--border-strong)'}`,
+                        background: 'var(--bg-app)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5
+                      }}
+                    >
+                      {!ghPreview.ok ? (
+                        <div style={{ color: 'var(--danger)' }}>审查拦截：{ghPreview.error || '无法读取'}</div>
+                      ) : (
+                        <>
+                          <div style={{ fontWeight: 700 }}>
+                            待确认：{ghPreview.name} · 风险等级：
+                            <span style={{ color: ghPreview.risk?.level === 'high' ? 'var(--danger)' : ghPreview.risk?.level === 'medium' ? 'var(--warning)' : 'var(--success)' }}>
+                              {ghPreview.risk?.level === 'high' ? '高风险' : ghPreview.risk?.level === 'medium' ? '中风险' : '低风险'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                            来源：{ghPreview.sourceUrl}
+                          </div>
+                          {ghPreview.risk && ghPreview.risk.flags.length > 0 && (
+                            <ul style={{ margin: '2px 0 0 16px', padding: 0, color: 'var(--text-secondary)', fontSize: 11 }}>
+                              {ghPreview.risk.flags.map((f, i) => <li key={i}>{f}</li>)}
+                            </ul>
+                          )}
+                          <div style={{ maxHeight: 80, overflowY: 'auto', whiteSpace: 'pre-wrap', fontSize: 10.5, color: 'var(--text-secondary)', padding: 5, background: 'var(--bg-panel-2)', borderRadius: 6 }}>
+                            {(ghPreview.content || '').slice(0, 500)}
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                            <button className="btn btn-sm" onClick={() => setGhPreview(null)}>取消</button>
+                            <button className="btn btn-primary btn-sm" disabled={fetchingGh} onClick={handleConfirmGhImport}>
+                              我已审查，确认导入启用
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="card" style={{ padding: 10, flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>

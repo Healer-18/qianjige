@@ -1195,11 +1195,11 @@ function installWebviewTranslator(ipcRenderer) {
           }
         }
 
-        try { window.__qjLatestUnread = { unreadCount, unreadPreview }; } catch {}
+        try { window.__qjLatestUnread = { unreadCount, unreadPreview, watcherStatus: 'active', checkedAt: Date.now() }; } catch {}
         const sig = unreadCount + '|' + unreadPreview;
         if (sig !== lastSig) {
           lastSig = sig;
-          ipcRenderer.sendToHost('qianji:unread', { unreadCount, unreadPreview });
+          ipcRenderer.sendToHost('qianji:unread', { unreadCount, unreadPreview, watcherStatus: 'active' });
         }
       } catch {}
     };

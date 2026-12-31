@@ -1,0 +1,48 @@
+name: 提交级质量检查（类型检查 / 测试 / 版本一致性 / 构建）
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 类型检查、冒烟测试、版本一致性与前端构建
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: 安装锁定依赖 (npm ci)
+        run: npm ci
+
+      - name: TypeScript 类型检查
+        run: npx tsc --noEmit
+
+      - name: 核心链路冒烟测试
+        run: npm test
+
+      - name: 版本号单一来源一致性检查
+        run: npm run check:version
+
+      - name: 主进程与预加载脚本语法检查
+        run: |
+          node -c electron/main.cjs
+          node -c electron/security.cjs
+          node -c electron/translate-cache.cjs
+          node -c electron/mcp-server.cjs
+          node -c electron/chrome-dock.cjs
+          node -c electron/webview-preload.cjs
+
+      - name: 前端生产构建验证
+        run: npm run build

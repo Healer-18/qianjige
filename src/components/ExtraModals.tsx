@@ -170,9 +170,11 @@ export const DesktopAiModal: React.FC<{
 }> = ({ open, detectedApps, userDataDir, onClose, onLaunchApp, onNotify }) => {
   const [mcp, setMcp] = useState<McpStatus | null>(null);
   const [mcpBusy, setMcpBusy] = useState(false);
+  const [freshToken, setFreshToken] = useState<{ scope: string; token: string } | null>(null);
 
   useEffect(() => {
     if (open) {
+      setFreshToken(null);
       window.aihub?.mcpStatus().then((st) => setMcp(st));
     }
   }, [open]);
@@ -198,15 +200,56 @@ export const DesktopAiModal: React.FC<{
     }
   };
 
+  const handleRotate = async (scope: 'read' | 'admin') => {
+    if (!window.aihub?.mcpRotateToken) return;
+    setMcpBusy(true);
+    try {
+      const res = await window.aihub.mcpRotateToken({ scope });
+      if (res?.ok) {
+        setMcp(res.status);
+        setFreshToken({ scope, token: res.token });
+        window.aihub?.copyText(res.token);
+        onNotify?.(`已轮换 ${scope === 'admin' ? '控制' : '只读'} 令牌并复制到剪贴板，旧令牌已立即失效`);
+      }
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const handleRevokeAll = async () => {
+    if (!window.aihub?.mcpRevokeTokens) return;
+    setMcpBusy(true);
+    try {
+      const res = await window.aihub.mcpRevokeTokens();
+      if (res?.ok) {
+        setMcp(res.status);
+        setFreshToken(null);
+        onNotify?.('已吊销全部 MCP 令牌，所有外部请求立即拒绝');
+      }
+    } finally {
+      setMcpBusy(false);
+    }
+  };
+
+  const toggleAutoSubmitPolicy = async () => {
+    if (!window.aihub?.mcpSetPolicy || !mcp) return;
+    const res = await window.aihub.mcpSetPolicy({ allowAutoSubmit: !mcp.allowAutoSubmit });
+    if (res?.ok) {
+      setMcp(res.status);
+      onNotify?.(res.status.allowAutoSubmit ? '已允许 MCP 自动触发发送（请确认仅授信本机客户端）' : '已恢复默认安全策略：MCP 注入后仅填充不自动发送');
+    }
+  };
+
   const copyMcpConfig = () => {
     if (!mcp) return;
+    const tokenPlaceholder = freshToken?.token || '<请先点击轮换令牌获取一次性原文>';
     const cfg = JSON.stringify(
       {
         mcpServers: {
-          'aihub-studio': {
+          'qianjige-studio': {
             url: mcp.endpoint,
             headers: {
-              Authorization: `Bearer ${mcp.token}`
+              Authorization: `Bearer ${tokenPlaceholder}`
             }
           }
         }
@@ -215,7 +258,7 @@ export const DesktopAiModal: React.FC<{
       2
     );
     window.aihub?.copyText(cfg);
-    onNotify?.('已复制 MCP 客户端配置 JSON，可直接粘贴到 Antigravity / Cursor');
+    onNotify?.(freshToken ? '已复制带新令牌的 MCP 配置 JSON（仅本次可见）' : '已复制配置模板，请先点「轮换令牌」填入一次性令牌');
   };
 
   return (
@@ -247,25 +290,57 @@ export const DesktopAiModal: React.FC<{
               </button>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              仅监听本机 <code>127.0.0.1:17890</code> 并启用 Bearer 令牌鉴权，暴露 <code>list_accounts</code>、<code>wake_account</code>、<code>send_prompt</code>、<code>get_singbox_status</code> 工具。
+              仅监听本机 <code>127.0.0.1:17890</code>，令牌已加密存储且状态接口永不返回原文。分为<strong>只读令牌</strong>（<code>qj_ro_</code>：查账号/群聊/代理/诊断）与<strong>控制令牌</strong>（<code>qj_rw_</code>：唤醒/切代理/注入提示词）。
             </div>
             {mcp && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span className={`latency-tag ${mcp.running ? 'fast' : 'mid'}`}>
-                  {mcp.running ? `运行中 · ${mcp.endpoint}` : '未启动'}
-                </span>
-                <button
-                  className="btn btn-sm"
-                  onClick={() => {
-                    window.aihub?.copyText(mcp.token);
-                    onNotify?.('已复制 Bearer 安全令牌');
-                  }}
-                >
-                  <Copy size={11} /> 复制令牌
-                </button>
-                <button className="btn btn-sm" onClick={copyMcpConfig}>
-                  <Copy size={11} /> 复制 MCP 配置 JSON
-                </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span className={`latency-tag ${mcp.running ? 'fast' : 'mid'}`}>
+                    {mcp.running ? `运行中 · ${mcp.endpoint} · v${mcp.version || ''}` : `未启动 · v${mcp.version || ''}`}
+                  </span>
+                  <span className="pill-tag" style={{ fontSize: 10.5 }}>
+                    只读：{mcp.readTokenConfigured ? mcp.readTokenMasked || '已配置' : '未配置/已吊销'}
+                  </span>
+                  <span className="pill-tag" style={{ fontSize: 10.5 }}>
+                    控制：{mcp.adminTokenConfigured ? mcp.adminTokenMasked || '已配置' : '未配置/已吊销'}
+                  </span>
+                  <span className="pill-tag" style={{ fontSize: 10.5 }}>
+                    审计记录：{mcp.recentAuditCount || 0} 条
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button className="btn btn-sm" disabled={mcpBusy} onClick={() => handleRotate('read')}>
+                    <RefreshCw size={11} /> 轮换只读令牌
+                  </button>
+                  <button className="btn btn-sm" disabled={mcpBusy} onClick={() => handleRotate('admin')}>
+                    <RefreshCw size={11} /> 轮换控制令牌
+                  </button>
+                  <button className="btn btn-sm btn-danger" disabled={mcpBusy} onClick={handleRevokeAll}>
+                    吊销全部令牌
+                  </button>
+                  <button className="btn btn-sm" onClick={copyMcpConfig}>
+                    <Copy size={11} /> 复制配置模板
+                  </button>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={Boolean(mcp.allowAutoSubmit)} onChange={toggleAutoSubmitPolicy} />
+                  允许 MCP 调用 <code>send_prompt</code> 时自动回车发送（默认关闭，仅填充）
+                </label>
+                {freshToken && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      padding: '6px 9px',
+                      borderRadius: 8,
+                      background: 'var(--success-soft)',
+                      color: 'var(--success)',
+                      wordBreak: 'break-all',
+                      userSelect: 'text'
+                    }}
+                  >
+                    一次性新令牌（{freshToken.scope === 'admin' ? '控制' : '只读'}，关闭窗口后不再显示原文）：<code>{freshToken.token}</code>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -434,6 +509,27 @@ export const ToolboxModal: React.FC<{
                   <RefreshCw size={13} color="var(--accent)" /> 检查软件更新
                 </button>
               )}
+              <button
+                className="btn"
+                onClick={async () => {
+                  const res = await window.aihub?.getDiagnostics?.();
+                  if (res?.ok && res.text) {
+                    await window.aihub?.copyText(res.text);
+                    onNotify('已复制脱敏诊断报告（不含令牌/密钥/Cookie）');
+                  }
+                }}
+              >
+                <Copy size={13} color="var(--accent)" /> 复制脱敏诊断
+              </button>
+              <button
+                className="btn"
+                onClick={async () => {
+                  const res = await window.aihub?.exportDiagnostics?.();
+                  if (res?.ok && res.filePath) onNotify(`已导出脱敏诊断日志：${res.filePath}`);
+                }}
+              >
+                <Download size={13} color="var(--accent)" /> 导出诊断日志
+              </button>
             </div>
           </div>
 
@@ -707,8 +803,8 @@ export const UpdateModal: React.FC<{
                 </div>
               )}
 
-              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                已为你自动匹配 <strong>{platformLabel}</strong> 对应更新包；下载完将自动拉起安装程序，你的登录态、账号配置与聊天记录全部完整保留。
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.55 }}>
+                已为你自动匹配 <strong>{platformLabel}</strong> 更新包。覆盖安装会保留现有本地数据目录中的账号配置、登录状态与设置；当前社区安装包暂未接入商业代码签名，若系统弹出安全提示，请核对下载来源为 <code>Healer-18/qianjige-release</code> 官方发布页。
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 2 }}>
@@ -717,15 +813,20 @@ export const UpdateModal: React.FC<{
                     取消下载
                   </button>
                 ) : (
-                  <button
-                    className="btn btn-sm"
-                    onClick={() => {
-                      onIgnoreVersion(data.latestVersion);
-                      onClose();
-                    }}
-                  >
-                    忽略此版本
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="btn btn-sm" onClick={onClose}>
+                      稍后提醒
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => {
+                        onIgnoreVersion(data.latestVersion);
+                        onClose();
+                      }}
+                    >
+                      跳过此版本
+                    </button>
+                  </div>
                 )}
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button

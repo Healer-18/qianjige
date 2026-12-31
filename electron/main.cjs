@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, dialog, shell, net, clipboard, nativeTheme, Menu, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, shell, net, clipboard, nativeTheme, Menu, webContents, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -8,6 +8,58 @@ const { pathToFileURL } = require('url');
 const { SingBoxManager } = require('./singbox.cjs');
 const { buildFingerprintForPartition, buildAcceptLanguageHeader, buildInjectionScript } = require('./fingerprint.cjs');
 const { applyFingerprintWhenReady, buildUserAgent } = require('./fingerprint-apply.cjs');
+const {
+  assertTrustedIpcSender,
+  getIpcLevel,
+  sanitizeSecrets,
+  SecurityAuditLog,
+  encryptBackupPayload,
+  decryptBackupPayload,
+  inspectSkillRisk,
+  buildDiagnosticInfo
+} = require('./security.cjs');
+const { TranslateCache } = require('./translate-cache.cjs');
+
+// 统一安全审计日志实例（app 就绪前惰性初始化）
+let securityAuditLog = null;
+let translateCacheInstance = null;
+function getAuditLog() {
+  if (!securityAuditLog) {
+    securityAuditLog = new SecurityAuditLog(app.getPath('userData'));
+  }
+  return securityAuditLog;
+}
+function secureHandle(channel, handler, options = {}) {
+  const level = getIpcLevel(channel);
+  ipcMain.handle(channel, async (event, ...args) => {
+    assertTrustedIpcSender(event, channel, getAuditLog());
+    const started = Date.now();
+    try {
+      const result = await handler(event, ...args);
+      if (options.audit || level === 'system') {
+        getAuditLog().record({
+          category: 'ipc',
+          channel,
+          level,
+          ok: !(result && result.ok === false),
+          latencyMs: Date.now() - started,
+          detail: options.detail ? options.detail(...args, result) : ''
+        });
+      }
+      return result;
+    } catch (err) {
+      getAuditLog().record({
+        category: 'ipc-error',
+        channel,
+        level,
+        ok: false,
+        latencyMs: Date.now() - started,
+        detail: sanitizeSecrets(err?.message || 'error')
+      });
+      throw err;
+    }
+  });
+}
 
 // 同一窗口同样的指纹只应用一次（避免多余的重载）；指纹变化(如国家改了)才会重新应用
 const appliedFpSig = new WeakMap();
@@ -1114,10 +1166,17 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('singbox:stop', () => ({ ok: true, status: singboxManager.stop() }));
 
-  // 本地 MCP 自动化控制服务
-  ipcMain.handle('mcp:status', () => mcpServer.getStatus());
-  ipcMain.handle('mcp:start', async (_e, { port } = {}) => mcpServer.start(port || 17890));
-  ipcMain.handle('mcp:stop', () => ({ ok: true, status: mcpServer.stop() }));
+  // 本地 MCP 自动化控制服务（状态接口绝不返回令牌原文；支持两级令牌轮换、吊销、策略与脱敏审计）
+  secureHandle('mcp:status', () => mcpServer.getStatus());
+  secureHandle('mcp:start', async (_e, { port } = {}) => mcpServer.start(port || 17890), { audit: true });
+  secureHandle('mcp:stop', () => ({ ok: true, status: mcpServer.stop() }), { audit: true });
+  secureHandle('mcp:rotateToken', (_e, { scope = 'read' } = {}) => mcpServer.rotateToken(scope), {
+    audit: true,
+    detail: (p) => `scope=${p?.scope || 'read'}`
+  });
+  secureHandle('mcp:revokeTokens', () => mcpServer.revokeTokens(), { audit: true });
+  secureHandle('mcp:setPolicy', (_e, patch = {}) => mcpServer.setPolicy(patch), { audit: true });
+  secureHandle('mcp:getAuditLogs', (_e, { limit = 40 } = {}) => ({ ok: true, logs: getAuditLog().recent(limit) }));
 
   ipcMain.handle('app:getMeta', () => ({
     userDataDir: app.getPath('userData'),
@@ -1128,7 +1187,7 @@ function registerIpcHandlers() {
   }));
 
   // 持久化状态读写
-  ipcMain.handle('storage:load', () => {
+  secureHandle('storage:load', () => {
     const file = getStateFilePath();
     if (!fs.existsSync(file)) return null;
     try {
@@ -1138,7 +1197,7 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle('storage:save', (e, payload) => {
+  secureHandle('storage:save', (e, payload) => {
     const file = getStateFilePath();
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
@@ -1152,27 +1211,117 @@ function registerIpcHandlers() {
     return { ok: true, savedAt: Date.now() };
   });
 
-  ipcMain.handle('storage:exportBackup', async (_e, payload) => {
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-      title: '导出千机阁完整数据备份',
-      defaultPath: `qianjige-backup-${new Date().toISOString().slice(0, 10)}.json`,
-      filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
+  secureHandle(
+    'storage:exportBackup',
+    async (_e, rawArgs) => {
+      // 兼容直接传入 state 或 { payload, passphrase }
+      const isWrapped = rawArgs && typeof rawArgs === 'object' && 'payload' in rawArgs && 'passphrase' in rawArgs;
+      const dataToSave = isWrapped ? rawArgs.payload : rawArgs;
+      const passphrase = isWrapped ? String(rawArgs.passphrase || '').trim() : '';
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+        title: passphrase ? '导出千机阁加密数据备份' : '导出千机阁完整数据备份',
+        defaultPath: `qianjige-backup-${new Date().toISOString().slice(0, 10)}.json`,
+        filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
+      });
+      if (canceled || !filePath) return { canceled: true };
+      if (passphrase) {
+        const encrypted = encryptBackupPayload(dataToSave, passphrase);
+        fs.writeFileSync(filePath, JSON.stringify(encrypted, null, 2), { encoding: 'utf8', mode: 0o600 });
+        return { ok: true, filePath, encrypted: true };
+      }
+      fs.writeFileSync(filePath, JSON.stringify(dataToSave, null, 2), { encoding: 'utf8', mode: 0o600 });
+      return { ok: true, filePath, encrypted: false };
+    },
+    { audit: true }
+  );
+
+  secureHandle(
+    'storage:importBackup',
+    async (_e, opts = {}) => {
+      let targetFile = opts?.filePath || '';
+      if (!targetFile) {
+        const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+          title: '选择千机阁备份文件',
+          properties: ['openFile'],
+          filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
+        });
+        if (canceled || !filePaths?.[0]) return { canceled: true };
+        targetFile = filePaths[0];
+      }
+      const raw = fs.readFileSync(targetFile, 'utf8');
+      try {
+        const decoded = decryptBackupPayload(raw, opts?.passphrase || '');
+        return { ok: true, data: decoded.data, encrypted: decoded.encrypted, filePath: targetFile };
+      } catch (err) {
+        return {
+          ok: false,
+          code: err?.code || 'INVALID_BACKUP',
+          error: err?.message || '读取备份失败',
+          filePath: targetFile
+        };
+      }
+    },
+    { audit: true }
+  );
+
+  // 脱敏诊断报告导出与一键复制（P2-18）
+  secureHandle('system:getDiagnostics', () => {
+    const file = getStateFilePath();
+    let accountCount = 0;
+    try {
+      if (fs.existsSync(file)) {
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        accountCount = Array.isArray(data.accounts) ? data.accounts.length : 0;
+      }
+    } catch {}
+    const text = buildDiagnosticInfo({
+      appVersion: app.getVersion(),
+      userDataDir: app.getPath('userData'),
+      proxySummary: {
+        accountCount,
+        monitoredCount: monitoredPartitions.size,
+        singboxRunning: Boolean(singboxManager?.getStatus?.()?.running)
+      },
+      mcpStatus: mcpServer?.getStatus?.() || {},
+      translateStats: translateCacheInstance?.getStats?.() || {},
+      recentAudit: getAuditLog().recent(15)
     });
-    if (canceled || !filePath) return { canceled: true };
-    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
-    return { ok: true, filePath };
+    return { ok: true, text };
   });
 
-  ipcMain.handle('storage:importBackup', async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: '选择千机阁备份文件',
-      properties: ['openFile'],
-      filters: [{ name: '千机阁备份文件', extensions: ['json'] }]
-    });
-    if (canceled || !filePaths?.[0]) return { canceled: true };
-    const raw = fs.readFileSync(filePaths[0], 'utf8');
-    return { ok: true, data: JSON.parse(raw), filePath: filePaths[0] };
-  });
+  secureHandle(
+    'system:exportDiagnostics',
+    async () => {
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+        title: '导出千机阁脱敏诊断日志',
+        defaultPath: `qianjige-diagnostics-${new Date().toISOString().slice(0, 10)}.log`,
+        filters: [{ name: '诊断日志', extensions: ['log', 'txt'] }]
+      });
+      if (canceled || !filePath) return { canceled: true };
+      const file = getStateFilePath();
+      let accountCount = 0;
+      try {
+        if (fs.existsSync(file)) {
+          const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+          accountCount = Array.isArray(data.accounts) ? data.accounts.length : 0;
+        }
+      } catch {}
+      const header = buildDiagnosticInfo({
+        appVersion: app.getVersion(),
+        userDataDir: app.getPath('userData'),
+        proxySummary: {
+          accountCount,
+          monitoredCount: monitoredPartitions.size,
+          singboxRunning: Boolean(singboxManager?.getStatus?.()?.running)
+        },
+        mcpStatus: mcpServer?.getStatus?.() || {},
+        translateStats: translateCacheInstance?.getStats?.() || {},
+        recentAudit: getAuditLog().recent(20)
+      });
+      return getAuditLog().exportToFile(filePath, header);
+    },
+    { audit: true }
+  );
 
   // 真实探测本机已开启监听且协议真实可用的常见代理端口（对 SOCKS5 实测 3 字节握手，绝不把非 SOCKS5 的 7891 等端口误加进代理池！）
   ipcMain.handle('proxy:detectLocalPorts', async () => {
@@ -1762,15 +1911,15 @@ function registerIpcHandlers() {
     }
   });
 
-  // 真实 Cookie 管理
-  ipcMain.handle('cookie:get', async (_e, { partition, url }) => {
+  // 真实 Cookie 管理（增加调用方校验与脱敏审计，绝不向访客页暴露 Cookie）
+  secureHandle('cookie:get', async (_e, { partition, url }) => {
     const ses = session.fromPartition(partition);
     const filter = url ? { url } : {};
     const cookies = await ses.cookies.get(filter);
     return { ok: true, cookies };
-  });
+  }, { audit: true, detail: (p) => `partition=${p?.partition || ''}` });
 
-  ipcMain.handle('cookie:setMany', async (_e, { partition, cookies }) => {
+  secureHandle('cookie:setMany', async (_e, { partition, cookies }) => {
     const ses = session.fromPartition(partition);
     let success = 0;
     let failed = 0;
@@ -1815,14 +1964,31 @@ function registerIpcHandlers() {
     return { ok: true, success, failed };
   });
 
-  ipcMain.handle('cookie:clear', async (_e, { partition }) => {
+  secureHandle('cookie:clear', async (_e, { partition }) => {
     const ses = session.fromPartition(partition);
     await ses.clearStorageData({ storages: ['cookies'] });
     return { ok: true };
-  });
+  }, { audit: true, detail: (p) => `partition=${p?.partition || ''}` });
 
-  // 技能中心
-  ipcMain.handle('skills:scan', (_e, { extraDirs = [] } = {}) => {
+  // 技能中心（外部 GitHub 技能强制来源域名校验 + 先预览风险与权限声明再确认落盘）
+  const normalizeGithubSkillUrl = (url) => {
+    let rawUrl = String(url || '').trim();
+    if (!rawUrl) return '';
+    if (rawUrl.includes('github.com/') && rawUrl.includes('/blob/')) {
+      rawUrl = rawUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace('/blob/', '/');
+    }
+    return rawUrl;
+  };
+  const isAllowedSkillUrl = (rawUrl) => {
+    try {
+      const u = new URL(rawUrl);
+      return u.protocol === 'https:' && (u.hostname === 'raw.githubusercontent.com' || u.hostname === 'github.com');
+    } catch {
+      return false;
+    }
+  };
+
+  secureHandle('skills:scan', (_e, { extraDirs = [] } = {}) => {
     const results = [];
     collectSkillFiles(BUILTIN_SKILLS_DIR, '内置技能库', results);
     collectSkillFiles(getUserSkillsDir(), '个人技能库', results);
@@ -1834,7 +2000,7 @@ function registerIpcHandlers() {
     return { ok: true, skills: results };
   });
 
-  ipcMain.handle('skills:save', (_e, { slug, name, description, body }) => {
+  secureHandle('skills:save', (_e, { slug, name, description, body }) => {
     const safeSlug = (slug || name || 'custom-skill')
       .toLowerCase()
       .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
@@ -1845,31 +2011,81 @@ function registerIpcHandlers() {
     const fullContent = `---\nname: ${name}\ndescription: ${description || '自定义本地技能'}\n---\n\n${body}\n`;
     fs.writeFileSync(filePath, fullContent, 'utf8');
     return { ok: true, filePath };
-  });
+  }, { audit: true });
 
-  ipcMain.handle('skills:fetchGithub', async (_e, { url }) => {
-    let rawUrl = (url || '').trim();
-    if (!rawUrl) return { ok: false, error: '链接不能为空' };
-    if (rawUrl.includes('github.com/') && rawUrl.includes('/blob/')) {
-      rawUrl = rawUrl.replace('https://github.com/', 'https://raw.githubusercontent.com/').replace('/blob/', '/');
+  secureHandle('skills:previewGithub', async (_e, { url }) => {
+    const rawUrl = normalizeGithubSkillUrl(url);
+    if (!rawUrl || !isAllowedSkillUrl(rawUrl)) {
+      return { ok: false, error: '安全限制：仅允许从 https://github.com 或 https://raw.githubusercontent.com 拉取技能' };
     }
     try {
       const res = await fetchViaSession(session.defaultSession, rawUrl, 10000);
       if (res.status < 200 || res.status >= 300) {
         return { ok: false, error: `下载失败，状态码 ${res.status}` };
       }
+      if (Buffer.byteLength(res.body || '', 'utf8') > 256 * 1024) {
+        return { ok: false, error: '安全限制：单个外部技能文件不能超过 256 KB' };
+      }
+      const risk = inspectSkillRisk(res.body, rawUrl);
+      const parsed = parseSkillMarkdown(res.body, path.join(getUserSkillsDir(), 'preview', 'SKILL.md'), '待审查预览');
+      return { ok: true, sourceUrl: rawUrl, name: parsed.name, description: parsed.description, content: res.body, risk };
+    } catch (err) {
+      return { ok: false, error: err?.message || '网络拉取失败' };
+    }
+  }, { audit: true });
+
+  secureHandle('skills:confirmGithubImport', (_e, { sourceUrl, content }) => {
+    const rawUrl = normalizeGithubSkillUrl(sourceUrl);
+    if (!rawUrl || !isAllowedSkillUrl(rawUrl)) {
+      return { ok: false, error: '无效的技能来源地址' };
+    }
+    if (!content || Buffer.byteLength(content, 'utf8') > 256 * 1024) {
+      return { ok: false, error: '技能内容为空或超出 256 KB 上限' };
+    }
+    const slug = `gh-${Date.now().toString(36)}`;
+    const dir = path.join(getUserSkillsDir(), slug);
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, 'SKILL.md');
+    fs.writeFileSync(filePath, content, 'utf8');
+    fs.writeFileSync(
+      path.join(dir, 'source.json'),
+      JSON.stringify({ sourceUrl: rawUrl, importedAt: new Date().toISOString(), risk: inspectSkillRisk(content, rawUrl) }, null, 2),
+      'utf8'
+    );
+    return { ok: true, filePath, skill: parseSkillMarkdown(content, filePath, '个人技能库') };
+  }, { audit: true });
+
+  // 保留兼容入口：若直接调用 fetchGithub 也执行域名与体积校验
+  secureHandle('skills:fetchGithub', async (_e, { url }) => {
+    const rawUrl = normalizeGithubSkillUrl(url);
+    if (!rawUrl || !isAllowedSkillUrl(rawUrl)) {
+      return { ok: false, error: '安全限制：仅允许从 GitHub 拉取技能文件' };
+    }
+    try {
+      const res = await fetchViaSession(session.defaultSession, rawUrl, 10000);
+      if (res.status < 200 || res.status >= 300) {
+        return { ok: false, error: `下载失败，状态码 ${res.status}` };
+      }
+      if (Buffer.byteLength(res.body || '', 'utf8') > 256 * 1024) {
+        return { ok: false, error: '安全限制：单个技能文件不能超过 256 KB' };
+      }
       const slug = `gh-${Date.now().toString(36)}`;
       const dir = path.join(getUserSkillsDir(), slug);
       fs.mkdirSync(dir, { recursive: true });
       const filePath = path.join(dir, 'SKILL.md');
       fs.writeFileSync(filePath, res.body, 'utf8');
+      fs.writeFileSync(
+        path.join(dir, 'source.json'),
+        JSON.stringify({ sourceUrl: rawUrl, importedAt: new Date().toISOString(), risk: inspectSkillRisk(res.body, rawUrl) }, null, 2),
+        'utf8'
+      );
       return { ok: true, filePath, skill: parseSkillMarkdown(res.body, filePath, '个人技能库') };
     } catch (err) {
       return { ok: false, error: err?.message || '网络拉取失败' };
     }
-  });
+  }, { audit: true });
 
-  ipcMain.handle('skills:pickDir', async () => {
+  secureHandle('skills:pickDir', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
       title: '选择包含 SKILL.md 的本地技能目录',
       properties: ['openDirectory']
@@ -1952,7 +2168,7 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle('launcher:launch', async (_e, { execPath }) => {
+  secureHandle('launcher:launch', async (_e, { execPath }) => {
     if (!execPath || !fs.existsSync(execPath)) {
       return { ok: false, error: '未找到该程序路径，可在设置中手动指定' };
     }
@@ -1964,20 +2180,20 @@ function registerIpcHandlers() {
       const openErr = await shell.openPath(execPath);
       return openErr ? { ok: false, error: openErr } : { ok: true };
     }
-  });
+  }, { audit: true });
 
-  ipcMain.handle('system:openPath', async (_e, targetPath) => {
+  secureHandle('system:openPath', async (_e, targetPath) => {
     if (!targetPath) return { ok: false };
     await shell.openPath(targetPath);
     return { ok: true };
-  });
+  }, { audit: true });
 
-  ipcMain.handle('system:openExternal', async (_e, url) => {
+  secureHandle('system:openExternal', async (_e, url) => {
     if (url && /^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
     }
     return { ok: true };
-  });
+  }, { audit: true });
 
   // 为单个隔离账号一键唤起本机正版 Chrome / Edge 的专属独立资料目录应用窗，并自动停靠融合进千机阁右侧工作区
   ipcMain.handle('account:openInIsolatedChrome', async (_e, { accountId, partition, url, proxyUrl, countryCode, bounds, prewarm, force }) => {
@@ -2428,67 +2644,20 @@ $s.Save();
   // 4. 支持显式源语言 sl=ja/ko/auto，彻底解决日文纯汉字/韩文单字不翻问题
   // =========================================================================
   let globalAutoTranslateEnabled = true;
-  const TRANSLATE_CACHE = new Map();
   const TRANSLATE_CACHE_MAX = 50000;
   const TRANSLATE_CACHE_FILE = path.join(app.getPath('userData'), 'translate-cache-v3.json');
+  const TRANSLATE_CACHE = new TranslateCache(TRANSLATE_CACHE_FILE, {
+    maxEntries: TRANSLATE_CACHE_MAX,
+    maxBytes: 12 * 1024 * 1024
+  });
+  translateCacheInstance = TRANSLATE_CACHE;
   const INFLIGHT_TRANSLATE = new Map(); // cacheKey -> Promise<string>
-  let translateCacheDirty = false;
-  let translateCacheSaveTimer = null;
-
-  // 启动时秒载磁盘持久化译文缓存
-  try {
-    if (fs.existsSync(TRANSLATE_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(TRANSLATE_CACHE_FILE, 'utf8'));
-      if (parsed && typeof parsed === 'object') {
-        const entries = Object.entries(parsed);
-        const startIdx = Math.max(0, entries.length - TRANSLATE_CACHE_MAX);
-        for (let i = startIdx; i < entries.length; i++) {
-          const [k, v] = entries[i];
-          if (typeof v === 'string' && v.trim()) {
-            TRANSLATE_CACHE.set(k, v);
-          }
-        }
-      }
-    }
-  } catch {}
-
-  function flushTranslateCacheNow() {
-    if (!translateCacheDirty) return;
-    translateCacheDirty = false;
-    try {
-      const obj = {};
-      for (const [k, v] of TRANSLATE_CACHE.entries()) {
-        obj[k] = v;
-      }
-      const tmp = `${TRANSLATE_CACHE_FILE}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(obj), 'utf8');
-      fs.renameSync(tmp, TRANSLATE_CACHE_FILE);
-    } catch {}
-  }
-
-  function scheduleTranslateCacheSave() {
-    translateCacheDirty = true;
-    if (translateCacheSaveTimer) return;
-    translateCacheSaveTimer = setTimeout(() => {
-      translateCacheSaveTimer = null;
-      flushTranslateCacheNow();
-    }, 3500);
-  }
 
   // 挂到模块级退出钩子，确保关闭软件前落盘
-  global.__qjFlushTranslateCache = flushTranslateCacheNow;
+  global.__qjFlushTranslateCache = () => TRANSLATE_CACHE.flush();
 
   function cacheSetTranslation(key, val) {
-    if (TRANSLATE_CACHE.size >= TRANSLATE_CACHE_MAX) {
-      let removed = 0;
-      for (const k of TRANSLATE_CACHE.keys()) {
-        TRANSLATE_CACHE.delete(k);
-        removed += 1;
-        if (removed >= 5000) break;
-      }
-    }
     TRANSLATE_CACHE.set(key, val);
-    scheduleTranslateCacheSave();
   }
 
   // 同步查询/切换全局自动翻译开关（供 <webview> preload 0ms 同步读取）
@@ -2857,7 +3026,48 @@ $s.Save();
       return '';
     };
 
-    // 1. 优先检查官方公开下载仓 GitHub Releases 最新版（纯安装包仓库，不含源码）
+    const parseVersionJson = (info, source) => {
+      const latestVersion = String(info?.version || '').replace(/^v/i, '').trim();
+      if (!latestVersion) return null;
+      const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+      const dls = info.downloads || {};
+      const dl =
+        process.platform === 'darwin'
+          ? process.arch === 'arm64'
+            ? dls.macArm64 || dls.mac || info.releaseUrl
+            : dls.macX64 || dls.mac || info.releaseUrl
+          : dls.win || dls.winZip || info.releaseUrl;
+      return {
+        ok: true,
+        currentVersion,
+        latestVersion,
+        hasUpdate,
+        title: info.title || `千机阁 v${latestVersion}`,
+        notes: info.notes || '本次更新包含安全加固、性能与体验改进。',
+        publishedAt: info.publishedAt || '',
+        releaseUrl: info.releaseUrl || 'https://github.com/Healer-18/qianjige-release/releases',
+        downloadUrl: dl || 'https://github.com/Healer-18/qianjige-release/releases',
+        platform: process.platform,
+        arch: process.arch,
+        source,
+        checkedAt: new Date().toISOString()
+      };
+    };
+
+    // 1. 优先检查 raw.githubusercontent.com/version.json（不受 GitHub API 匿名限流影响，推送后秒级生效）
+    try {
+      const res = await fetchViaSession(
+        session.defaultSession,
+        `https://raw.githubusercontent.com/Healer-18/qianjige-release/main/version.json?t=${Date.now()}`,
+        8000
+      );
+      if ((res.status ?? res.statusCode) === 200) {
+        const parsed = parseVersionJson(JSON.parse(res.body), 'raw-github');
+        if (parsed) return parsed;
+      }
+    } catch {}
+
+    // 2. 备用检查官方公开下载仓 GitHub Releases API
     try {
       const res = await fetchViaSession(
         session.defaultSession,
@@ -2877,50 +3087,29 @@ $s.Save();
             latestVersion,
             hasUpdate,
             title: rel.name || `千机阁 v${latestVersion}`,
-            notes: rel.body || '本次更新包含多项性能优化与功能升级。',
+            notes: rel.body || '本次更新包含安全加固、性能与体验改进。',
             publishedAt: (rel.published_at || '').slice(0, 10),
             releaseUrl,
             downloadUrl,
             platform: process.platform,
-            arch: process.arch
+            arch: process.arch,
+            source: 'github-api',
+            checkedAt: new Date().toISOString()
           };
         }
       }
     } catch {}
 
-    // 2. 备用检查官方公开下载仓 version.json（当 GitHub API 匿名限流时自动兜底，同样支持进度条直连下载安装包）
+    // 3. 第三兜底：jsDelivr CDN 镜像（无代理环境也可稳定收到最新版本自动更新弹窗！）
     try {
       const res = await fetchViaSession(
         session.defaultSession,
-        `https://raw.githubusercontent.com/Healer-18/qianjige-release/main/version.json?t=${Date.now()}`,
+        `https://cdn.jsdelivr.net/gh/Healer-18/qianjige-release@main/version.json?t=${Date.now()}`,
         9000
       );
       if ((res.status ?? res.statusCode) === 200) {
-        const info = JSON.parse(res.body);
-        const latestVersion = String(info.version || '').replace(/^v/i, '').trim();
-        if (latestVersion) {
-          const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
-          const dls = info.downloads || {};
-          const dl =
-            process.platform === 'darwin'
-              ? process.arch === 'arm64'
-                ? dls.macArm64 || dls.mac || info.releaseUrl
-                : dls.macX64 || dls.mac || info.releaseUrl
-              : dls.win || dls.winZip || info.releaseUrl;
-          return {
-            ok: true,
-            currentVersion,
-            latestVersion,
-            hasUpdate,
-            title: info.title || `千机阁 v${latestVersion}`,
-            notes: info.notes || '本次更新包含多项性能优化与功能升级。',
-            publishedAt: info.publishedAt || '',
-            releaseUrl: info.releaseUrl || 'https://github.com/Healer-18/qianjige-release/releases',
-            downloadUrl: dl || 'https://github.com/Healer-18/qianjige-release/releases',
-            platform: process.platform,
-            arch: process.arch
-          };
-        }
+        const parsed = parseVersionJson(JSON.parse(res.body), 'jsdelivr-cdn');
+        if (parsed) return parsed;
       }
     } catch {}
 
@@ -3057,35 +3246,74 @@ app.whenReady().then(() => {
     mihomoRadarManager.autoRestoreIfNeeded();
   }
   chromeDockManager = new ChromeDockManager(app.getPath('userData'), parseProxyInput, PROJECT_ROOT);
-  mcpServer = new LocalMcpServer(app.getPath('userData'), {
-    listAccounts: async () => {
-      const file = getStateFilePath();
-      if (!fs.existsSync(file)) return [];
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return (data.accounts || []).map((a) => ({
-        id: a.id,
-        name: a.name,
-        platform: a.platform,
-        status: a.status,
-        ip: a.ip || null,
-        countryCode: a.countryCode || null,
-        latency: a.latency || null
-      }));
+  const readStateSafe = () => {
+    const file = getStateFilePath();
+    if (!fs.existsSync(file)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return {};
+    }
+  };
+  mcpServer = new LocalMcpServer(
+    app.getPath('userData'),
+    {
+      listAccounts: async () => {
+        const data = readStateSafe();
+        return (data.accounts || []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          platform: a.platform,
+          status: a.status,
+          countryCode: a.countryCode || null,
+          latency: a.latency || null
+        }));
+      },
+      listGroups: async () => {
+        const data = readStateSafe();
+        return (data.chatGroups || []).map((g) => ({
+          id: g.id,
+          name: g.name,
+          mode: g.mode,
+          memberIds: g.memberIds || []
+        }));
+      },
+      getDiagnostics: async () => {
+        const data = readStateSafe();
+        return {
+          version: app.getVersion(),
+          accountCount: (data.accounts || []).length,
+          singboxRunning: Boolean(singboxManager?.getStatus?.()?.running),
+          translateCache: translateCacheInstance?.getStats?.() || {}
+        };
+      },
+      wakeAccount: async (accountId) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mcp:command', { action: 'wake_account', accountId });
+        }
+        return { ok: true, accountId };
+      },
+      switchProxy: async (accountId, proxyUrl) => {
+        const data = readStateSafe();
+        const acc = (data.accounts || []).find((a) => a.id === accountId);
+        if (!acc) throw new Error(`找不到账号：${accountId}`);
+        const res = await applyProxyToPartition(acc.partition, proxyUrl, acc.userAgent, acc.countryCode);
+        return { ok: res.ok, accountId, mode: res.mode, proxyRules: res.proxyRules };
+      },
+      sendPrompt: async (accountId, prompt, autoSubmit) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mcp:command', { action: 'send_prompt', accountId, prompt, autoSubmit });
+        }
+        return { ok: true, accountId, dispatched: true, autoSubmit: Boolean(autoSubmit) };
+      },
+      getSingboxStatus: async () => singboxManager.getStatus()
     },
-    wakeAccount: async (accountId) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('mcp:command', { action: 'wake_account', accountId });
-      }
-      return { ok: true, accountId };
-    },
-    sendPrompt: async (accountId, prompt, autoSubmit) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('mcp:command', { action: 'send_prompt', accountId, prompt, autoSubmit });
-      }
-      return { ok: true, accountId, dispatched: true };
-    },
-    getSingboxStatus: async () => singboxManager.getStatus()
-  });
+    {
+      appVersion: app.getVersion(),
+      safeStorage,
+      auditLog: getAuditLog()
+    }
+  );
 
   registerIpcHandlers();
   createWindow();

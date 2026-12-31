@@ -116,7 +116,14 @@ export const NotebookManual: React.FC<Props> = ({
 }) => {
   const [activeId, setActiveId] = useState<string>(notes[0]?.id || '');
   const [editManualMode, setEditManualMode] = useState(false);
+  const [appVer, setAppVer] = useState('');
   const activeNote = notes.find((n) => n.id === activeId) || notes[0] || null;
+
+  React.useEffect(() => {
+    window.aihub?.getMeta?.().then((m) => {
+      if (m?.version) setAppVer(m.version);
+    });
+  }, []);
 
   const createNote = () => {
     const id = `note-${Date.now().toString(36)}`;
@@ -271,7 +278,7 @@ export const NotebookManual: React.FC<Props> = ({
                         fontWeight: 700
                       }}
                     >
-                      v2.0 · 官方使用说明书
+                      {appVer ? `v${appVer}` : '官方'} · 使用说明书
                     </span>
                   </div>
                   <div style={{ fontSize: 12.5, color: 'rgba(250,248,245,0.78)', marginTop: 4 }}>

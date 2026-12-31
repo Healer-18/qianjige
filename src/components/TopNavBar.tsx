@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bell,
   Bot,
   Cookie,
   Languages,
@@ -35,6 +36,8 @@ interface Props {
   onMenuOpenChange?: (open: boolean) => void;
   isMaximized: boolean;
   skillCount: number;
+  availableUpdateVersion?: string;
+  onOpenUpdateModal?: () => void;
 }
 
 // 1:1 复刻原帖顶部红框 9 大核心模块
@@ -66,7 +69,9 @@ export const TopNavBar: React.FC<Props> = ({
   onOpenDesktopAi,
   onMenuOpenChange,
   isMaximized,
-  skillCount
+  skillCount,
+  availableUpdateVersion,
+  onOpenUpdateModal
 }) => {
   const [themeOpen, setThemeOpen] = useState(false);
   const updateThemeOpen = (next: boolean) => {
@@ -100,8 +105,25 @@ export const TopNavBar: React.FC<Props> = ({
         </nav>
       </div>
 
-      {/* 原帖红框右侧 7 大功能胶囊 + 主题自适应 + 窗口控制 */}
+      {/* 原帖红框右侧 7 大功能胶囊 + 自动更新提醒 + 主题自适应 + 窗口控制 */}
       <div className="top-actions no-drag">
+        {availableUpdateVersion && onOpenUpdateModal && (
+          <button
+            className="icon-pill"
+            style={{
+              background: 'linear-gradient(135deg, #059669, #10b981)',
+              color: '#fff',
+              border: 'none',
+              fontWeight: 800,
+              boxShadow: '0 2px 8px rgba(16,185,129,0.35)'
+            }}
+            onClick={() => { closeMenus(); onOpenUpdateModal(); }}
+            title={`检测到新版本 v${availableUpdateVersion}，点击查看更新内容并一键升级`}
+          >
+            <Bell size={12} />
+            <span>v{availableUpdateVersion}</span>
+          </button>
+        )}
         <button
           className="icon-pill"
           style={{ color: '#c2410c', borderColor: 'rgba(234,88,12,0.28)', background: 'rgba(234,88,12,0.08)' }}

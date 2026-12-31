@@ -1,6 +1,6 @@
 {
   "name": "qianjige-studio",
-  "version": "2.1.8",
+  "version": "2.2.0",
   "description": "千机阁 (QianJi Studio) - 跨平台多 AI 独立隔离分网、智能群聊协作与自媒体矩阵桌面工作室",
   "license": "MIT",
   "main": "electron/main.cjs",
@@ -11,7 +11,9 @@
     "start": "electron .",
     "build:start": "vite build && electron .",
     "pack:win": "vite build && electron-builder --win",
-    "pack:mac": "vite build && electron-builder --mac"
+    "pack:mac": "vite build && electron-builder --mac",
+    "test": "node --test tests/core.test.mjs",
+    "check:version": "node scripts/check-version-sync.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

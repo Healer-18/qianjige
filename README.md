@@ -4,164 +4,152 @@
 
 # 千机阁 · QianJi Studio
 
-**一人坐镇中枢，统御千军万马 · 跨平台多 AI 独立隔离分网、官方协议直连、实时未读监测与自媒体矩阵桌面工作室**
+**跨平台多 AI 账号隔离、代理分流、官方 API 双模对话与自媒体矩阵桌面工作台**
 
-[![Latest Release](https://img.shields.io/badge/最新版本-v2.1.8-2563eb?style=flat-square)](https://github.com/Healer-18/qianjige-release/releases/latest)
-[![Platform](https://img.shields.io/badge/平台-Windows%20(.zip%20%2F%20.exe)%20%7C%20macOS%20(M系列%20%2F%20Intel)-e11d48?style=flat-square)](https://github.com/Healer-18/qianjige-release/releases/latest)
-[![Google Auth](https://img.shields.io/badge/谷歌全家桶-正版%20Chrome%20原子去重融合%20%2B%20AI%20协议直连-16a34a?style=flat-square)](#核心亮点)
-[![Translate](https://img.shields.io/badge/翻译引擎-100%2B%20语种零延迟中文翻译%20%2B%2050k%20缓存-8b5cf6?style=flat-square)](#核心亮点)
-[![Proxy](https://img.shields.io/badge/代理内核-sing--box%20%2B%20Mihomo%20纯净家宽雷达-0ea5e9?style=flat-square)](#核心亮点)
+[![Latest Release](https://img.shields.io/badge/最新版本-v2.2.0-2563eb?style=flat-square)](https://github.com/Healer-18/qianjige-release/releases/latest)
+[![Platform](https://img.shields.io/badge/平台-Windows%20(.zip%20%2F%20.exe)%20%7C%20macOS%20(arm64%20%2F%20x64)-e11d48?style=flat-square)](https://github.com/Healer-18/qianjige-release/releases/latest)
+[![CI](https://img.shields.io/badge/CI-类型检查%20%2B%20冒烟测试%20%2B%20SHA--256-16a34a?style=flat-square)](./.github/workflows/ci.yml)
+[![Security](https://img.shields.io/badge/安全边界-IPC分级%20%2B%20MCP双令牌%20%2B%20加密备份-0ea5e9?style=flat-square)](./docs/SECURITY-AND-IPC.md)
 [![License](https://img.shields.io/badge/开源协议-MIT-f59e0b?style=flat-square)](./LICENSE)
 
-[下载最新安装包 (Windows / macOS)](https://github.com/Healer-18/qianjige-release/releases/latest) · [界面实拍画廊](#界面实拍预览) · [核心亮点](#核心亮点) · [快速开始](#快速开始) · [本地控制服务](#本地控制服务与扩展) · [详细使用说明书](./docs/使用说明书.md)
+[下载安装包 (Windows / macOS)](https://github.com/Healer-18/qianjige-release/releases/latest) · [界面预览](#界面实拍预览) · [功能与安全改进](#核心能力与-v220-安全改进) · [外部请求清单](#隐私、本地存储与外部网络请求清单) · [快速开始](#快速开始（源码运行与打包）) · [详细说明书](./docs/使用说明书.md)
 
 </div>
 
 ---
 
-## 一键下载最新正式版（v2.1.8）
+## 仓库关系说明（请先看这里）
 
-> [!TIP]
-> **无损覆盖升级承诺**：老用户直接覆盖安装，或点击软件右上角 **「工具箱 → 检查软件更新」** 一键自动更新，**100% 完整保留全部账号登录态、Cookie、代理节点、群聊记录与偏好设置**。
+本项目采用**源码仓与发布仓分离**结构，版本统一以本仓库 `package.json` 为单一来源（当前 **`v2.2.0`**）：
 
-| 适用系统 | 推荐下载文件 | 说明 |
+| 仓库 | 用途 | 提交问题 / 下载 |
 | :--- | :--- | :--- |
-| **Windows 10 / 11（免安装压缩包，推荐）** | [QianJiGe-Win-2.1.8-x64.zip](https://github.com/Healer-18/qianjige-release/releases/download/v2.1.8/QianJiGe-Win-2.1.8-x64.zip) | 解压即用，双击 `千机阁.exe` 启动（免浏览器拦截） |
-| **Windows 10 / 11（标准安装版）** | [QianJiGe-Setup-2.1.8.exe](https://github.com/Healer-18/qianjige-release/releases/download/v2.1.8/QianJiGe-Setup-2.1.8.exe) | 含桌面快捷方式与在线自动升级 |
-| **macOS Apple Silicon（M1 / M2 / M3 / M4）** | [QianJiGe-Mac-2.1.8-arm64.dmg](https://github.com/Healer-18/qianjige-release/releases/download/v2.1.8/QianJiGe-Mac-2.1.8-arm64.dmg) | 拖入「应用程序」即可使用（首次右键 → 打开） |
-| **macOS Intel 芯片** | [QianJiGe-Mac-2.1.8-x64.dmg](https://github.com/Healer-18/qianjige-release/releases/download/v2.1.8/QianJiGe-Mac-2.1.8-x64.dmg) | 拖入「应用程序」即可使用（首次右键 → 打开） |
+| **`Healer-18/qianjige`**（本仓） | 开源代码、CI 检查、构建工作流、安全文档与测试 | 源码协作、Bug 反馈与 PR 请在此提交 |
+| **`Healer-18/qianjige-release`** | 官方安装包分发与软件内自动更新中心（仅含文档、截图、`version.json` 与双端安装包，不含源代码） | 普通用户下载安装请前往此处 |
+
+---
+
+## 下载最新正式版（v2.2.0）
+
+> [!NOTE]
+> **无损覆盖升级与自动更新提示**：软件会在启动后、后台每 30 分钟及窗口重新聚焦（距上次检测 ≥ 15 分钟）时自动检查更新并弹出升级提醒；覆盖安装会保留现有本地数据目录中的账号配置、登录状态与偏好设置（建议在重大升级前导出一次加密备份）。  
+> **未签名说明**：当前社区版 Windows（`.exe` / `.zip`）与 macOS（`.dmg`）安装包暂未接入商业代码签名与 Apple 公证。安装前请核对来源为官方发布仓 `Healer-18/qianjige-release`；切勿忽略来历不明文件的系统安全警告。
+
+| 适用系统 | 下载文件 | 说明 |
+| :--- | :--- | :--- |
+| **Windows 10 / 11（免安装压缩包）** | [QianJiGe-Win-2.2.0-x64.zip](https://github.com/Healer-18/qianjige-release/releases/download/v2.2.0/QianJiGe-Win-2.2.0-x64.zip) | 解压后运行 `千机阁.exe` |
+| **Windows 10 / 11（标准安装版）** | [QianJiGe-Setup-2.2.0.exe](https://github.com/Healer-18/qianjige-release/releases/download/v2.2.0/QianJiGe-Setup-2.2.0.exe) | 含桌面快捷方式与安装向导 |
+| **macOS Apple Silicon（M1~M4）** | [QianJiGe-Mac-2.2.0-arm64.dmg](https://github.com/Healer-18/qianjige-release/releases/download/v2.2.0/QianJiGe-Mac-2.2.0-arm64.dmg) | 拖入「应用程序」后运行 |
+| **macOS Intel 芯片** | [QianJiGe-Mac-2.2.0-x64.dmg](https://github.com/Healer-18/qianjige-release/releases/download/v2.2.0/QianJiGe-Mac-2.2.0-x64.dmg) | 拖入「应用程序」后运行 |
 
 ---
 
 ## 界面实拍预览
 
-> 以下全部截图均为 **千机阁 v2.1.8** 真实桌面运行界面（纯净无隐私演示态）。
+> 以下截图来自 **千机阁 v2.1.8** 界面（纯净无隐私演示态；`v2.2.0` 主要为安全边界收紧、自动更新弹窗提醒与工程化加固，未改动整体视觉布局）。
 
-### 液态玻璃工作台 · AI 专属「⚡ 协议」官方直连 · 实时未读红点
-默认单屏保活瞬切（0 毫秒切换不刷新），AI 账号支持顶栏 `⚡ 协议 | 网页` 双模切换（0 浏览器内存占用、永不风控）；左侧平台栏彻底移除旧账号数量角标，**仅在存在真实未读私信时秒亮红色数字角标**。
+### 工作台与 AI 官方 API 协议直连
+![千机阁工作台与官方协议直连对话窗](./docs/screenshots/01-workspace.png)
 
-![千机阁 v2.1.8 液态玻璃工作台与官方协议直连对话窗](./docs/screenshots/01-workspace.png)
-
-### 6 款独立液态玻璃主题（含深蓝黑与纯黑曜碳晶）
-在保留原有 8 款经典外观基础上，新增 **冰川琉璃、晴空水镜、云裳素瓷、静夜曜晶、曜黑碳晶（纯黑）、日光流转（随时间自动变化）** 共 6 款独立液态玻璃风格。
-
-![千机阁 v2.1.8 暗夜液态玻璃与主题切换菜单](./docs/screenshots/05-liquid-dark.png)
-
-### 更多核心工作界面
+### 液态玻璃暗夜风格与主题菜单（保留原 8 款 + 新增 6 款）
+![千机阁暗夜液态玻璃与主题切换菜单](./docs/screenshots/05-liquid-dark.png)
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>AI 专属群聊中心（多模型纯净直回）</b><br />
+      <b>AI 专属群聊中心</b><br />
       <img src="./docs/screenshots/03-group-chat.png" alt="千机阁 AI 专属群聊中心" />
-      <br /><sub>按需智能建群 · 协议直连与网页同群并发回复 · 无冗余进度刷屏</sub>
+      <br /><sub>支持协议直连与网页账号同群协作 · 调用统计与重试记录</sub>
     </td>
     <td width="50%" align="center">
-      <b>2D 赛博办公指挥中枢（实时盯盘）</b><br />
+      <b>2D 赛博办公指挥中枢</b><br />
       <img src="./docs/screenshots/02-office-hub.png" alt="千机阁 2D 赛博办公指挥中枢" />
-      <br /><sub>全员在线打工与摸鱼剧场 · 360° 哨兵雷达 · 多国代理机房</sub>
+      <br /><sub>可视化展示账号在线状态、工位与代理节点</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <b>全局代理池 · sing-box &amp; Mihomo 纯净家宽雷达</b><br />
-      <img src="./docs/screenshots/04-proxy-pool.png" alt="千机阁全局代理池与纯净家宽雷达" />
-      <br /><sub>SOCKS5 真实握手校验自愈 · 国内直连海外分流 · 一号一国一 IP</sub>
+      <b>全局代理池 · sing-box &amp; Mihomo</b><br />
+      <img src="./docs/screenshots/04-proxy-pool.png" alt="千机阁全局代理池与家宽雷达" />
+      <br /><sub>SOCKS5 握手校验、端口映射与出口检测</sub>
     </td>
     <td width="50%" align="center">
-      <b>内置图文官方使用说明书 &amp; 一键备份</b><br />
-      <img src="./docs/screenshots/06-manual.png" alt="千机阁内置官方使用说明书" />
-      <br /><sub>3 步极速上手 · 快捷键速查 · 本地 JSON 全量无损备份恢复</sub>
+      <b>内置使用说明书 &amp; 加密备份</b><br />
+      <img src="./docs/screenshots/06-manual.png" alt="千机阁内置使用说明书" />
+      <br /><sub>版本动态读取 · 支持可选 AES-256-GCM 加密备份</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## 核心亮点
+## 核心能力与 v2.2.0 安全改进
 
-| 能力模块 | v2.1.8 亮点说明 |
+| 模块 | 当前能力与适用条件 |
 | :--- | :--- |
-| **AI 专属「⚡ 协议」官方直连** | 顶栏一键切换 `⚡ 协议 | 网页`，支持 **Gemini、DeepSeek、OpenAI、Claude、Grok、Kimi、豆包、通义千问** 及兼容接口；0 浏览器内存、永不被拦截、复用账号专属代理，休眠号也能在群聊中后台自动回复。 |
-| **正版 Chrome 原子去重融合（防弹窗）** | 彻底解决 Gmail / Gemini / YouTube / 第三方 Google 登录受限问题。PowerShell 融合桥内置原子级 `ensureLaunch` 去重与单源授权窗复用，根治便携版 Chrome 反复弹窗、多窗堆叠与后台抢弹。 |
-| **100+ 语种零延迟自动翻译** | 内置 260+ 高频界面 0ms 词典 + 50,000 词条本地持久化缓存 + 双域名预热；原生沙箱全兼容，精准识别英 / 日 / 韩 / 俄 / 泰 / 阿 / 欧等 100+ 语种，打开任意外文站点秒开秒译。 |
-| **左侧零角标 · 实时未读红点** | 彻底清除旧黑/蓝账号数量角标，仅显示真实未读私信红点；内置 MutationObserver `<180ms` 零延迟推送，后台隐藏窗口同样实时同步，严格排除「谁看过我 / 点赞 / 粉丝 / 金币」等非对话数。 |
-| **严谨本人名称与头像匹配** | 针对抖音、小红书、B站、TikTok、YouTube、Soul 等全平台精准读取本人接口与顶栏，杜绝误抓聊天对象、视频作者或导航词；左侧图标支持自由拖拽排序与右键一键智能排序。 |
-| **稳网自愈 · 深度防关联指纹** | 启动执行 3 字节 SOCKS5 真实握手校验并自动修复失效本地端口；同代理出口巡检 5 分钟去重防误熔断，VPN 切线指数退避自动重连；内置 `sing-box` 多端口映射 + Mihomo 纯净家宽雷达 + XBuding 纯净度评估。 |
-| **6 款独立液态玻璃 + 8 款经典主题** | 原生通透磨砂与高对比深黑系可选，支持随昼夜自动切换；配套 2D 赛博办公室、6 模式创作工作台、技能库与本地 MCP 服务（`127.0.0.1:17890`）。 |
+| **账号隔离与代理分流** | 基于 Electron 独立 `persist:` 分区隔离 Cookie、缓存与本地存储；支持单窗绑定 `HTTP / SOCKS5 / HTTPS`、内置 `sing-box` 多端口映射与 SOCKS5 握手校验（实际风控与封号结果取决于目标平台条款与网络质量）。 |
+| **Chrome / Edge 融合登录** | 调用本机已安装的 Chrome 或 Edge 独立资料目录以改善 Google 账号登录兼容性；通过原子去重 `ensureLaunch`、单源授权窗复用与后台禁抢弹减少重复弹窗。 |
+| **AI 协议直连与网页双模** | 针对 AI 账号提供官方 API 协议直连（Gemini / OpenAI / Anthropic / DeepSeek 等自备 Key）与网页模式切换，减少多网页实例的内存占用，并记录调用次数、失败次数与耗时。 |
+| **自动更新推送弹窗（v2.2.0）** | 启动后、后台每 30 分钟及窗口聚焦（距上次 ≥ 15 分钟）自动查询 3 个更新源（`raw.githubusercontent.com`、`api.github.com`、`cdn.jsdelivr.net`），发现新版本主动弹窗提醒并在顶栏保留更新入口。 |
+| **IPC 分级与 MCP 安全加固（v2.2.0）** | IPC 划分为 `readonly` / `account` / `system` 三级并校验调用方来源；MCP 仅监听 `127.0.0.1:17890`，令牌加密存储且状态接口不返回原文，区分只读（`qj_ro_`）与控制（`qj_rw_`）令牌，支持轮换/吊销与 `send_prompt` 默认禁自动发送；版本号统一读取 `package.json`。 |
+| **内核哈希校验与工程化（v2.2.0）** | `sing-box` 与 `mihomo` 下载脚本及 CI 构建均强制校验官方 SHA-256（`scripts/kernel-checksums.mjs`）；提交 `package-lock.json` 并改用 `npm ci`；新增核心链路冒烟测试与提交级 `ci.yml`。 |
+| **外部技能审查与诊断导出（v2.2.0）** | GitHub 技能导入限制域名与 256 KB 体积，先预览内容与风险提示再由用户确认启用；提供一键复制与导出脱敏诊断日志（自动过滤令牌、密钥、Cookie 与密码）。 |
+| **网页翻译与实时未读监测** | 支持多语种网页自动翻译（含本地词典与受上限治理的缓存：`50,000` 条 / `12 MB` LRU）；未读监测依赖平台页面结构，通过 MutationObserver 及时上报并区分监测活跃状态（平台改版可能影响识别准确率）。 |
+
+> 完整 IPC 权限表、MCP 工具说明与安全约束见 **[docs/SECURITY-AND-IPC.md](./docs/SECURITY-AND-IPC.md)**。
+
+---
+
+## 隐私、本地存储与外部网络请求清单
+
+千机阁的账号配置、Cookie、笔记与群聊记录仅保存在本机用户数据目录（Windows：`%APPDATA%\aihub-studio`），不包含软件遥测上报。但启用以下功能时，软件会按需向对应外部地址发起请求：
+
+| 功能 | 外部目标 | 发送内容 | 触发与控制 |
+| :--- | :--- | :--- | :--- |
+| 自动网页翻译 | `translate.googleapis.com`、`clients5.google.com` | 当前页面待翻译文本片段 | 开启「自动中文」或手动翻译时触发；可随时关闭 |
+| IP 与纯净度检测 | `ipwho.is`、`ip-api.com` 及内置规则接口 | 当前测速出口 IP | 用户点击测速/检测或启用巡检时触发 |
+| 代理订阅抓取 | 用户自行输入的订阅 URL | 标准 HTTP 请求头 | 仅在用户点击解析订阅时触发 |
+| GitHub 技能导入 | `github.com`、`raw.githubusercontent.com` | 请求目标 `SKILL.md` 文件 | 仅在用户手动拉取并审查确认时触发 |
+| 官方 API 协议直连 | 用户配置的 AI 官方接口 | 用户对话内容与自备 API Key | 仅在 AI 协议模式下主动发消息时触发 |
+| 自动更新检测 | `raw.githubusercontent.com`、`api.github.com`、`cdn.jsdelivr.net` | 无个人数据，仅读取 `version.json` / Release 信息 | 启动、每 30 分钟及聚焦检查（支持跳过当前版本） |
+
+**备份提醒**：导出备份支持设置口令进行 `scrypt + AES-256-GCM` 加密；未加密的 JSON 备份包含账号与代理配置，请妥善保管并勿上传至公开环境。
 
 ---
 
 ## 快速开始（源码运行与打包）
 
-### 环境要求
-- **Node.js** `>= 18.0`（推荐 20 LTS 或更高版本）
-- 操作系统：**Windows 10/11 (x64)** 或 **macOS 12+ (Apple Silicon M1~M4 / Intel x64)**
-
 ```bash
-# 1. 克隆并安装依赖
 git clone https://github.com/Healer-18/qianjige.git
 cd qianjige
-npm install
+npm ci
 
-# 2. （可选）一键自动下载内置 sing-box 代理内核
+# （可选）下载并 SHA-256 校验内置 sing-box 内核
 npm run setup:singbox
 
-# 3. 编译并启动「千机阁」
+# 运行类型检查、核心冒烟测试与版本一致性校验
+npx tsc --noEmit
+npm test
+npm run check:version
+
+# 编译并启动
 npm run build:start
 ```
 
-- **Windows 快捷启动**：双击 `无黑窗启动-千机阁.vbs`（无终端黑窗）或 `启动-千机阁.bat`。
-- **macOS 快捷启动**：双击 `启动-千机阁.command`（首次如遇安全提示，右键 →「打开」）。
-- **打包正式安装包**：Windows 运行 `npm run pack:win`；macOS 运行 `npm run pack:mac`（输出至 `release/`）。
+- 打包 Windows 安装包：`npm run pack:win`
+- 打包 macOS 安装包：`npm run pack:mac`
 
 ---
 
 ## 本地控制服务与扩展
 
-千机阁自身内置轻量级本地 MCP 接口（`http://127.0.0.1:17890`），方便本机工具查询账号状态与派发指令。
+千机阁内置本地 MCP 服务（`http://127.0.0.1:17890/mcp`），支持分级 Bearer 令牌（`qj_ro_` / `qj_rw_`）与 7 个工具（`list_accounts`、`get_singbox_status`、`list_groups`、`get_diagnostics`、`wake_account`、`switch_proxy`、`send_prompt`）。
 
-> [!TIP]
-> **如需使用本地控制服务**（通过 AI 远程操控本机电脑、执行本地自动化任务等），推荐搭配下载开源项目：**[MuseLink (https://github.com/Aenvo/MuseLink)](https://github.com/Aenvo/MuseLink)**。
-
----
-
-## 详细使用说明
-
-完整的分步操作手册（含谷歌登录与 AI 协议模式配置、单窗口独立配网、Muse 真实额度同步、快捷键速查与常见问题排查），请参阅：
-
-👉 **[《千机阁 · 详细使用说明书》](./docs/使用说明书.md)**
+> 如需额外通过 AI 远程操控本机电脑，可配合了解开源项目 **[MuseLink](https://github.com/Aenvo/MuseLink)**。
 
 ---
 
-## 技术架构
+## 合规提示与开源协议
 
-```text
-qianjige/
-├── assets/                   # 品牌专属图标（qianji-logo.svg / .png / .ico）
-├── docs/                     # 详细使用说明书与 v2.1.8 高清实拍截图
-├── electron/
-│   ├── main.cjs              # 主进程：独立 Partition、代理路由、SOCKS5 自愈、防弹窗、翻译缓存、MCP
-│   ├── chrome-dock.cjs       # 正版 Chrome / Edge 无边框原子去重融合引擎
-│   ├── webview-preload.cjs   # 沙箱全兼容预加载（指纹注入 + 0 延迟翻译 + 实时未读监测）
-│   ├── singbox.cjs           # 内置 sing-box 多协议订阅解析与多端口并发调度器
-│   ├── mihomo-radar.cjs      # 纯净家宽雷达与固定池优胜劣汰托管引擎
-│   ├── fingerprint.cjs       # 地区时区/语言防关联指纹映射与质检器
-│   └── mcp-server.cjs        # 本地 JSON-RPC 2.0 MCP 服务（127.0.0.1:17890）
-├── scripts/                  # 跨平台 sing-box 内核一键下载脚本
-├── skills/                   # 内置示例 SKILL.md 技能包
-└── src/                      # React + TypeScript + Vite 前端全套 10 大业务模块
-```
-
----
-
-## 隐私与安全承诺
-
-1. **100% 本地运行与存储**：你的所有账号 Cookie、缓存、代理节点、API 密钥、群聊记录与笔记均仅保存在本机用户数据目录中，软件不包含任何数据上报或云端遥测代码。
-2. **合规透明**：代理与多开功能仅用于合法合规的个人效率办公、AI 研发与跨区测试用途，请遵守当地法律法规与各平台服务条款。
-
----
-
-## 开源协议
-
-本项目基于 **[MIT License](./LICENSE)** 开源，欢迎 Star、Fork 与提交 Pull Request！
+- 多账号管理、代理分流与浏览器指纹相关功能可能触及部分第三方平台服务条款限制；本工具仅用于合法合规的个人效率办公、开发调试与跨区测试用途，请自行遵守当地法律法规及目标平台条款。
+- 本项目基于 **[MIT License](./LICENSE)** 开源。

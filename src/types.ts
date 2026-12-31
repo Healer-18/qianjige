@@ -88,6 +88,12 @@ export interface AccountItem {
   protocolMessages?: ProtocolMessage[];
   unreadCount?: number;
   unreadPreview?: string;
+  unreadWatcherStatus?: 'active' | 'idle';
+  apiUsage?: {
+    calls: number;
+    fails: number;
+    totalLatencyMs: number;
+  };
 }
 
 export interface ProxyNode {
@@ -420,7 +426,34 @@ export interface McpStatus {
   running: boolean;
   port: number;
   endpoint: string;
-  token: string;
+  version?: string;
+  revoked?: boolean;
+  readTokenConfigured?: boolean;
+  adminTokenConfigured?: boolean;
+  readTokenMasked?: string;
+  adminTokenMasked?: string;
+  allowAutoSubmit?: boolean;
+  sendPromptWhitelist?: string[];
+  recentAuditCount?: number;
+  token?: string;
+}
+
+export interface SkillRiskInfo {
+  level: 'low' | 'medium' | 'high';
+  flags: string[];
+  externalUrls: string[];
+  sourceUrl: string;
+  byteLength: number;
+}
+
+export interface SkillPreviewInfo {
+  ok: boolean;
+  sourceUrl?: string;
+  name?: string;
+  description?: string;
+  content?: string;
+  risk?: SkillRiskInfo;
+  error?: string;
 }
 
 export interface AihubBridge {
@@ -439,6 +472,10 @@ export interface AihubBridge {
   mcpStatus: () => Promise<McpStatus>;
   mcpStart: (params?: { port?: number }) => Promise<{ ok: boolean; error?: string; status: McpStatus }>;
   mcpStop: () => Promise<{ ok: boolean; status: McpStatus }>;
+  mcpRotateToken?: (params?: { scope?: 'read' | 'admin' }) => Promise<{ ok: boolean; scope: string; token: string; status: McpStatus }>;
+  mcpRevokeTokens?: () => Promise<{ ok: boolean; status: McpStatus }>;
+  mcpSetPolicy?: (patch: { allowAutoSubmit?: boolean; sendPromptWhitelist?: string[] }) => Promise<{ ok: boolean; status: McpStatus }>;
+  mcpGetAuditLogs?: (params?: { limit?: number }) => Promise<{ ok: boolean; logs: any[] }>;
   getMeta: () => Promise<{
     userDataDir: string;
     builtinSkillsDir: string;
@@ -448,8 +485,12 @@ export interface AihubBridge {
   }>;
   loadState: () => Promise<PersistedAppState | null>;
   saveState: (payload: PersistedAppState) => Promise<{ ok: boolean; savedAt: number }>;
-  exportBackup: (payload: PersistedAppState) => Promise<{ ok?: boolean; canceled?: boolean; filePath?: string }>;
-  importBackup: () => Promise<{ ok?: boolean; canceled?: boolean; data?: PersistedAppState; filePath?: string }>;
+  exportBackup: (payload: PersistedAppState | { payload: PersistedAppState; passphrase?: string }) => Promise<{ ok?: boolean; canceled?: boolean; encrypted?: boolean; filePath?: string }>;
+  importBackup: (params?: { passphrase?: string; filePath?: string }) => Promise<{ ok?: boolean; canceled?: boolean; encrypted?: boolean; code?: string; error?: string; data?: PersistedAppState; filePath?: string }>;
+  getDiagnostics?: () => Promise<{ ok: boolean; text: string }>;
+  exportDiagnostics?: () => Promise<{ ok?: boolean; canceled?: boolean; filePath?: string; count?: number }>;
+  previewGithubSkill?: (params: { url: string }) => Promise<SkillPreviewInfo>;
+  confirmGithubSkillImport?: (params: { sourceUrl: string; content: string }) => Promise<{ ok: boolean; filePath?: string; skill?: SkillItem; error?: string }>;
   applyProxy: (params: {
     partition: string;
     proxyUrl?: string;
